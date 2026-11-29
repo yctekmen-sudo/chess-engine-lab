@@ -22,6 +22,9 @@
 #include <limits>
 #include <cstdlib>
 #include <type_traits>
+#include <charconv>
+#include "ie2_state.hpp"
+#include <string_view>
 
 namespace chess_lab {
 static_assert(std::is_trivially_copyable_v<SearchScore>);
@@ -974,6 +977,8 @@ struct PreparedNode {
   bool claims_ready = false;
   bool claim_now_threefold = false;
   bool claim_now_fifty = false;
+  // IE1: use an out-of-domain sentinel, no separate validity flag.
+  ChessEvalCentipawns ie_score = INT32_MIN;
   detail::NativeMoveBatchOwner batch;
   H2C11Candidates h2c11{};
   std::size_t legal_count() const {
@@ -1013,6 +1018,83 @@ public:
         return n.snapshot ? n.snapshot->schema_version() : position_snapshot_schema_version;
     }
 };
+// Automatic eager incremental evaluation for host-recognized providers.
+// Unsupported providers and generic adapters retain the normal ABI path.
+// Layout-only mirror of the frozen PreparedNode; never instantiated.
+struct IEOriginalNodeLayout {
+  std::uint64_t audit_prepare_ns;
+  std::unique_ptr<const PositionSnapshot> snapshot;
+  std::vector<OrderedMove> legal;
+  std::size_t native_legal_count;
+  PreparationMode mode;
+  RepetitionSignature repetition;
+  detail::NativeSearchMetadata native_meta;
+  bool claims_ready,claim_now_threefold,claim_now_fifty;
+  detail::NativeMoveBatchOwner batch;
+  H2C11Candidates h2c11;
+};
+static_assert(sizeof(ChessEvalCentipawns)==4);
+static_assert(sizeof(PreparedNode)<=sizeof(IEOriginalNodeLayout)+8);
+struct IEPolicy {
+  unsigned mode=0; // 0 snapshot fallback, 1 material eager, 5 C1 eager
+  std::array<int,5> weights{};
+#if CHESS_LAB_IE_DIAGNOSTICS
+  bool trace=false,verify=false;
+#endif
+};
+IEPolicy ie_policy(const ChessCore &core,const Evaluator &e) {
+  IEPolicy p;
+  if(!native_chess_core(core))return p;
+  const auto kind=detail::incremental_evaluator_kind(e);
+  const auto &id=e.identity();
+  if(id.abi_major!=2 || id.abi_minor!=0 || id.snapshot_major!=1 || id.snapshot_minor!=0)return p;
+  if(kind==5 && id.module_id=="org.chesslab.experimental.e1.materialpst" &&
+     id.module_version=="1.0.0" && id.canonical_configuration=="{}") {
+    p.mode=5;
+  } else if(kind==1 && id.module_id=="org.chesslab.material" && id.module_version=="2.0.0") {
+    std::string_view text=id.canonical_configuration;
+    auto take=[&](std::string_view prefix,int index) {
+      if(!text.starts_with(prefix))return false;
+      text.remove_prefix(prefix.size());
+      int value=-1;
+      auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
+      if(parsed.ec!=std::errc{} || value<0 || value>16000)return false;
+      text.remove_prefix(static_cast<std::size_t>(parsed.ptr-text.data()));
+      p.weights[index]=value;
+      return true;
+    };
+    if(!take("{\"bishop_cp\":",2) || !take(",\"knight_cp\":",1) ||
+       !take(",\"pawn_cp\":",0) || !take(",\"queen_cp\":",4) ||
+       !take(",\"rook_cp\":",3) || text!="}")return {};
+    p.mode=1;
+  }
+#if CHESS_LAB_IE_DIAGNOSTICS
+  p.trace=p.mode && std::getenv("CELAB_IE_TRACE")!=nullptr;
+  p.verify=p.mode && std::getenv("CELAB_IE_VERIFY")!=nullptr;
+#endif
+  return p;
+}
+bool ie_zero_delta(const OrderedMove &m) noexcept {
+  const auto kind=m.text.native_move().kind();
+  return kind==detail::NativeBinaryMove::castling ||
+    (!m.capture && kind!=detail::NativeBinaryMove::promotion &&
+     kind!=detail::NativeBinaryMove::en_passant);
+}
+ChessEvalCentipawns ie_delta(const IEPolicy &p,const PreparedNode &parent,
+                            const OrderedMove &m) {
+  const auto id=m.text.native_move();
+  const PreparedView view(parent);
+  int gain=0;
+  if (id.kind()==detail::NativeBinaryMove::en_passant) gain=p.weights[0];
+  else if(m.capture) {
+    const unsigned victim=static_cast<unsigned>(view.squares()[id.raw_to()]);
+    if(victim>=12 || victim%6>=5) throw std::logic_error("IE1 invalid capture victim");
+    gain=p.weights[victim%6];
+  }
+  if (id.kind()==detail::NativeBinaryMove::promotion)
+    gain+=p.weights[id.promotion_index()+1]-p.weights[0];
+  return view.side_to_move()==Side::white?gain:-gain;
+}
 RepetitionSignature snapshot_repetition(const PositionSnapshot &s) {
   RepetitionSignature r;
   std::copy(s.squares().begin(), s.squares().end(), r.pieces.begin());
@@ -1263,6 +1345,90 @@ struct Traversal {
   detail::OrderingTree *ordering = nullptr;
   detail::OrderingTree::Index ordering_node = 0;
   int ordering_ply = 0;
+  const IEPolicy ie=ie_policy(core,evaluator);
+  // Optional inline array: reserve bounded frame storage, initialize only for C1.
+  using IE2Frames=std::array<detail::ie2::State,66>;
+  std::optional<IE2Frames> ie2_frames=ie.mode==5 ? std::optional<IE2Frames>(std::in_place) : std::nullopt;
+#if CHESS_LAB_IE_DIAGNOSTICS
+  std::uint64_t ie_requests=0,ie_full=0,ie_delta_updates=0,ie_copies=0,
+    ie_children=0,ie_quiet=0,ie_capture=0,ie_promotion=0,ie_seed=0,
+    ie_verified=0,ie_cache_reads=0,ie_qrequests=0,ie_ep=0,ie_castle=0;
+  ~Traversal() {
+    if(ie.trace && ie.mode==5) std::fprintf(stderr,"CELAB_IE2 state_bytes=%zu frame_bytes=%zu traversal_bytes=%zu\n",sizeof(detail::ie2::State),sizeof(IE2Frames),sizeof(Traversal));
+    if(ie.trace)std::fprintf(stderr,
+      "CELAB_IE mode=%u requests=%llu full=%llu delta=%llu copies=%llu children=%llu quiet=%llu capture=%llu promotion=%llu seed=%llu verified=%llu cached=%llu qrequests=%llu ep=%llu castle=%llu original_node_bytes=%zu node_bytes=%zu move_bytes=%zu\n",
+      ie.mode,(unsigned long long)ie_requests,(unsigned long long)ie_full,
+      (unsigned long long)ie_delta_updates,(unsigned long long)ie_copies,
+      (unsigned long long)ie_children,(unsigned long long)ie_quiet,(unsigned long long)ie_capture,
+      (unsigned long long)ie_promotion,(unsigned long long)ie_seed,(unsigned long long)ie_verified,
+      (unsigned long long)ie_cache_reads,(unsigned long long)ie_qrequests,(unsigned long long)ie_ep,
+      (unsigned long long)ie_castle,sizeof(IEOriginalNodeLayout),sizeof(PreparedNode),sizeof(OrderedMove));
+  }
+#define IE_DIAG(...) do { __VA_ARGS__; } while(false)
+#else
+#define IE_DIAG(...) do {} while(false)
+#endif
+  ChessEvalCentipawns ie_full_eval(const PositionSnapshot &s) {
+    IE_DIAG(if(ie.trace)++ie_full);
+    return evaluator.evaluate(s110_eval_snapshot(core,position,s));
+  }
+  std::size_t ie2_index() const {
+    if(history.size()<root_history_size || history.size()-root_history_size>=66)
+      throw std::logic_error("IE2 invalid recursion index");
+    return history.size()-root_history_size;
+  }
+  void ie2_seed(const PreparedNode &node) {
+    auto &state=(*ie2_frames)[ie2_index()];
+    if(state.valid())return;
+    const PreparedView view(node);
+    const auto ref=ie_full_eval(view);
+    state=detail::ie2::seed(view.squares());
+    if(state.score()!=ref)throw std::logic_error("IE2 initial C1 mismatch");
+    IE_DIAG(if(ie.trace)++ie_seed);
+  }
+  void ie2_update(const PreparedNode &node,const PreparedNode &parent,const OrderedMove &m) {
+    const auto i=ie2_index();
+    if(!i || !(*ie2_frames)[i-1].valid())throw std::logic_error("IE2 missing parent state");
+    const PreparedView view(parent);
+    auto &state=(*ie2_frames)[i];
+    state=detail::ie2::advance((*ie2_frames)[i-1],view.squares(),m.text.native_move());
+    IE_DIAG(if(ie.trace)++ie_delta_updates);
+    IE_DIAG(if(ie.verify) {
+      const PreparedView child_view(node);
+      const auto rebuilt=detail::ie2::seed(child_view.squares());
+      if(state.base!=rebuilt.base || state.mg!=rebuilt.mg || state.eg!=rebuilt.eg || state.phase!=rebuilt.phase ||
+         state.score()!=evaluator.evaluate(s110_eval_snapshot(core,position,child_view)))
+        throw std::logic_error("IE2 incremental C1 mismatch");
+      if(ie.trace)++ie_verified;
+    });
+  }
+  void ie_update(PreparedNode &node,const PreparedNode &parent,const OrderedMove &m) {
+    if(ie_zero_delta(m)) {
+      node.ie_score=parent.ie_score;
+      IE_DIAG(if(ie.trace)++ie_copies);
+    } else {
+      node.ie_score=parent.ie_score+ie_delta(ie,parent,m);
+      IE_DIAG(if(ie.trace)++ie_delta_updates);
+    }
+    IE_DIAG(if(ie.verify) {
+      const PreparedView view(node);
+      if(node.ie_score!=evaluator.evaluate(s110_eval_snapshot(core,position,view)))
+        throw std::logic_error("IE1 incremental material mismatch");
+      if(ie.trace)++ie_verified;
+    });
+  }
+  ChessEvalCentipawns ie_static(PreparedNode &node,const PositionSnapshot &s,bool q) {
+    if(!ie.mode)return evaluator.evaluate(s110_eval_snapshot(core,position,s));
+    IE_DIAG(if(ie.trace){++ie_requests;if(q)++ie_qrequests;});
+    if(ie.mode==5) {
+      ie2_seed(node);
+      IE_DIAG(if(ie.trace)++ie_cache_reads);
+      return (*ie2_frames)[ie2_index()].score();
+    }
+    if(node.ie_score==INT32_MIN)node.ie_score=ie_full_eval(s);
+    else { IE_DIAG(if(ie.trace)++ie_cache_reads); }
+    return node.ie_score;
+  }
   void poll() const {
     detail::tt_poll(cancellation);
   }
@@ -1348,6 +1514,14 @@ struct Traversal {
     poll();
     const bool track_path = previous != nullptr;
     try {
+    // Eager initialization is deferred until the first actual root descent,
+    // after the established terminal/cancellation checks, while board is parent.
+    if(ie.mode==5) ie2_seed(parent);
+    if(ie.mode==1 && parent.ie_score==INT32_MIN) {
+      const PreparedView view(parent);
+      parent.ie_score=ie_full_eval(view);
+      IE_DIAG(if(ie.trace)++ie_seed);
+    }
     auto visit = [&] {
       // A child inherits the parent flag until terminal() observes its count.
       // Synthetic claim-only lookahead never consumes the flag or descends.
@@ -1387,6 +1561,19 @@ struct Traversal {
       using T = decltype(f(*prepared));
       std::optional<T> result;
       try {
+        if(ie.mode) {
+          IE_DIAG(if(ie.trace) {
+            ++ie_children;
+            const auto kind=m.text.native_move().kind();
+            if(ie_zero_delta(m))++ie_quiet;
+            if(m.capture || kind==detail::NativeBinaryMove::en_passant)++ie_capture;
+            if(kind==detail::NativeBinaryMove::promotion)++ie_promotion;
+            if(kind==detail::NativeBinaryMove::en_passant)++ie_ep;
+            if(kind==detail::NativeBinaryMove::castling)++ie_castle;
+          });
+          if(ie.mode==1)ie_update(*prepared,parent,m);
+          else ie2_update(*prepared,parent,m);
+        }
         result.emplace(f(*prepared));
       } catch (...) {
         history.pop_back();
@@ -1578,7 +1765,7 @@ struct Traversal {
     // Ordinary in-check nodes NEVER stand-pat (nor omit quiet evasions).
     if(!checked || ply>=64) {
       poll();++stats.evaluator_calls;
-      const ChessEvalCentipawns raw=evaluator.evaluate(s110_eval_snapshot(core,position,s));
+      const ChessEvalCentipawns raw=ie_static(prepared,s,true);
       if(q_policy.delta_enabled)s16_static=raw;
       auto score=SearchScore::finite(raw);
       if(!best||better(score,best->score))
@@ -1989,7 +2176,7 @@ struct Traversal {
       poll();
       ++stats.evaluator_calls;
       auto score =
-          SearchScore::finite(evaluator.evaluate(s110_eval_snapshot(core,position,*s)));
+          SearchScore::finite(ie_static(prepared,*s,false));
       if (!best || better(score, best->score))
         return finish({score, {DecisionKind::play, {}}, {}, PVEnd::horizon, {}});
       return finish(*best);
@@ -2131,6 +2318,7 @@ struct Traversal {
     return finish(*best);
   }
 };
+#undef IE_DIAG
 } // namespace
 SearchResult search(const ChessCore &c, const Position &root,
                     const GameHistory &h, Evaluator &e, SearchOptions options) {
