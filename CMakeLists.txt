@@ -24,6 +24,8 @@ message(STATUS "CELab ordering policy: ${CHESS_LAB_ORDERING_POLICY}")
 file(WRITE "${CMAKE_BINARY_DIR}/ordering-policy.txt" "${CHESS_LAB_ORDERING_POLICY}\n")
 option(CHESS_LAB_QUIESCENCE_DEFAULT "Enable accepted quiescence by default" ON)
 option(CHESS_LAB_S1_DIAGNOSTICS "Enable optional S1 timing diagnostics" OFF)
+option(CHESS_LAB_IE_DIAGNOSTICS "Build incremental evaluator differential diagnostics" OFF)
+add_compile_definitions("$<$<COMPILE_LANGUAGE:CXX>:CHESS_LAB_IE_DIAGNOSTICS=$<BOOL:${CHESS_LAB_IE_DIAGNOSTICS}>>")
 add_compile_definitions("$<$<COMPILE_LANGUAGE:CXX>:CHESS_LAB_S1_DIAGNOSTICS=$<BOOL:${CHESS_LAB_S1_DIAGNOSTICS}>>")
 add_compile_definitions("$<$<COMPILE_LANGUAGE:CXX>:CHESS_LAB_QUIESCENCE_DEFAULT=$<BOOL:${CHESS_LAB_QUIESCENCE_DEFAULT}>>")
 option(CHESS_LAB_PROFILE "Preserve native sampling-profiler frame pointers" OFF)
@@ -91,6 +93,19 @@ if(NOT EMSCRIPTEN)
   target_link_libraries(material_pst_evaluator PRIVATE evaluation_support)
   target_compile_definitions(material_pst_evaluator PRIVATE E1_MATERIAL=1)
   set_target_properties(material_pst_evaluator PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+  # Bind the fast path to the packaged provider bytes for this build/config.
+  # No dependency cycle: shared evaluator modules link evaluation_support only.
+  set(ie_hash_dir "${CMAKE_CURRENT_BINARY_DIR}/ie-provider-$<CONFIG>")
+  set(ie_hash_header "${ie_hash_dir}/ie_provider_hashes.hpp")
+  add_custom_command(OUTPUT "${ie_hash_header}"
+    COMMAND "${CMAKE_COMMAND}" "-DMATERIAL=$<TARGET_FILE:material_evaluator>"
+      "-DC1=$<TARGET_FILE:material_pst_evaluator>" "-DOUTPUT=${ie_hash_header}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/ie-provider-hashes.cmake"
+    DEPENDS material_evaluator material_pst_evaluator "${CMAKE_CURRENT_SOURCE_DIR}/scripts/ie-provider-hashes.cmake"
+    VERBATIM)
+  add_custom_target(ie_provider_hashes DEPENDS "${ie_hash_header}")
+  add_dependencies(chess_evaluation ie_provider_hashes)
+  target_include_directories(chess_evaluation PRIVATE "${ie_hash_dir}")
 endif()
 if(BUILD_TESTING)
   add_executable(e1_materialpst tests/evaluation/e1_materialpst.cpp)
@@ -519,4 +534,19 @@ if(BUILD_TESTING)
       endif()
     endforeach()
   endif()
+endif()
+
+# IE: deterministic compact-state differential oracle.
+if(BUILD_TESTING)
+  add_executable(ie_incremental_state tests/search/ie_incremental_state.cpp)
+  target_link_libraries(ie_incremental_state PRIVATE chess_core)
+  target_include_directories(ie_incremental_state PRIVATE engine/src/search)
+  if(EMSCRIPTEN)
+    set_target_properties(ie_incremental_state PROPERTIES SUFFIX ".js")
+    target_link_options(ie_incremental_state PRIVATE -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+    add_test(NAME ie_incremental_state COMMAND "${CHESS_LAB_NODE_EXECUTABLE}" "$<TARGET_FILE:ie_incremental_state>")
+  else()
+    add_test(NAME ie_incremental_state COMMAND ie_incremental_state)
+  endif()
+  set_tests_properties(ie_incremental_state PROPERTIES TIMEOUT 120)
 endif()

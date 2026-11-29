@@ -1,5 +1,7 @@
 # Chess Engine Lab — Current Status and Next Actions
 
+**IE incremental evaluation (2026-11-29):** IE1-A, IE2-A and IE3 accepted. Based on exact merged PR #58 `00b349c56b258a9778a3685fc24a9e23aa6550a6`. Standard and COMP1 Windows/WSL development validation passed with unchanged scores, PVs, nodes and TT statistics. Material remains default, C1 selectable; exact ABI unchanged. See [incremental evaluation integration](ie-incremental-evaluation.md) for direct baseline performance, source and evidence provenance. Committed Full CI, historical-reference review and PR publication are pending; no merge or reference replacement authorized. S3.1 LMR follows integration.
+
 **E2 research checkpoint (2026-11-27):** PR #57 merged at `30dae10bc3c761704876422aeda65a1463592fa6`. E2.3/E2.3b playing-strength experiments validated (448 games); C1 defeats all learned candidates. Material remains the default; C1 is the strength reference. No learned engine changes accepted. See [E2 research checkpoint](e2-research-summary.md). Optional [playing-strength tooling](playing-strength.md) is a tooling-only integration candidate; local validation and separate publication gates apply. Next engine investigation: S3.1 LMR.
 
 **S2.1 + E1-C1 pre-commit candidate (2026-11-25):** v3 standard and COMP1 Windows/WSL evidence passed; material remains default, C1 selectable. PST attribution/extraction and focused revalidation prepared. See [review](s21-e1c1-precommit-review.md). Historical PV/reference approval, committed Full CI and separate publication authorization remain pending.

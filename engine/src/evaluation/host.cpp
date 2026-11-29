@@ -2,6 +2,9 @@
 #include "material.hpp"
 #include "material_pst.hpp"
 #include "snapshot.hpp"
+#ifndef __EMSCRIPTEN__
+#include "ie_provider_hashes.hpp"
+#endif
 #include <array>
 #include <chess_lab/evaluation.hpp>
 #include <cstring>
@@ -65,6 +68,7 @@ struct EvaluatorModule::State {
   ChessEvalApi api{};
   Json metadata, parameters;
   std::string artifact, provider;
+  unsigned ie_kind=0; // internal, never derived from advertised metadata alone
 #ifndef __EMSCRIPTEN__
 #ifdef _WIN32
   HMODULE library = nullptr;
@@ -145,6 +149,8 @@ EvaluatorModule EvaluatorModule::provider(ChessEvalGetApiFn entry,
   s->artifact = artifact;
   s->provider = name;
   s->negotiate(entry);
+  if(entry==chess_lab_material_provider) s->ie_kind=1;
+  else if(entry==chess_lab_e1_provider) s->ie_kind=5;
   return EvaluatorModule(s);
 }
 EvaluatorModule EvaluatorModule::bundled(const std::string &name,
@@ -178,6 +184,8 @@ EvaluatorModule EvaluatorModule::native(const std::string &path) {
       dlsym(s->library, "chess_evaluator_get_api"));
 #endif
   s->negotiate(entry);
+  if(s->artifact==IE_MATERIAL_SHA256) s->ie_kind=1;
+  else if(s->artifact==IE_C1_SHA256) s->ie_kind=5;
   return EvaluatorModule(s);
 #endif
 }
@@ -252,6 +260,9 @@ Evaluator::Evaluator(std::unique_ptr<Impl> p) : impl_(std::move(p)) {}
 Evaluator::~Evaluator() = default;
 const EvaluationIdentity &Evaluator::identity() const noexcept {
   return impl_->id;
+}
+unsigned detail::incremental_evaluator_kind(const Evaluator &e) noexcept {
+  return e.impl_->module->ie_kind;
 }
 bool Evaluator::usable() const {
   std::lock_guard lock(impl_->mutex);

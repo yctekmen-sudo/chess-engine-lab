@@ -1,6 +1,7 @@
 #include <chess_lab/chess_core.hpp>
 #include <chess_lab/evaluation.hpp>
 #include "q_pruning_policy.hpp"
+#include "../../engine/src/evaluation/material.hpp"
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -10,6 +11,11 @@ void policy(const EvaluationIdentity &id, unsigned expected) {
   auto p=detail::q_pruning_policy(id);
   check(p.id==expected && p.see_enabled==(expected!=0) && p.delta_enabled==(expected!=0)
         && p.see_cutoff_cp==0 && p.delta_margin_cp==0, "quiescence policy mismatch");
+}
+// Same metadata/configuration as the real module, but a different entry.
+// Compatibility must come from the known linked implementation, not identity text.
+ChessEvalStatus CHESS_EVAL_CALL wrapped_material(uint64_t a,uint64_t b,void *o,uint64_t n,char *e,uint64_t en) {
+  return chess_lab_material_provider(a,b,o,n,e,en);
 }
 int main(int argc,char **argv) {
   try {
@@ -33,6 +39,11 @@ int main(int argc,char **argv) {
     check(default_instance->identity().fingerprint!=named->identity().fingerprint,"material provider distinction");
     policy(default_instance->identity(),17); policy(legacy->identity(),17); policy(named->identity(),18);
     policy(a->identity(),17); policy(c->identity(),18);
+    check(detail::incremental_evaluator_kind(*a)==1 && detail::incremental_evaluator_kind(*c)==5,"packaged fast-path identity");
+    check(detail::incremental_evaluator_kind(*default_instance)==1 && detail::incremental_evaluator_kind(*named)==5,"linked fast-path identity");
+    auto wrapped=EvaluatorModule::provider(wrapped_material,sha,"bundled:material-v2").create("{}");
+    check(wrapped->identity().fingerprint==legacy->identity().fingerprint,"wrapped metadata control");
+    check(detail::incremental_evaluator_kind(*wrapped)==0,"untrusted entry activated fast path");
     policy(material.create("{\"pawn_cp\":101}")->identity(),0);
     auto id=c->identity(); id.module_version="2.0.0"; policy(id,0);
     id=c->identity(); id.abi_major=1; policy(id,0);
