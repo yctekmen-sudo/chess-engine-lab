@@ -125,3 +125,5 @@ architectural condition is reversible compile-time selection: B2 (default), P1
 P1 must remain built and tested in routine native/WASM validation. See
 [m7.6-ordering.md](m7.6-ordering.md). This decision authorizes integration work,
 not a commit, publication or merge; current candidate status is in CURRENT_STATUS.
+
+**E3 research reference decision (2026-11-29):** E3 is accepted. NNUE A (unpruned quiescence, SEE ordering retained) is the stronger research evaluator for subsequent selective-search experiments. Material remains the packaged default/computational control; C1 is the native positional control. Fixed-depth throughput and tactical agreement do not substitute for paired equal-time games. C, I and J are not accepted NNUE pruning policies. See [E3](e3-nnue-a.md).
