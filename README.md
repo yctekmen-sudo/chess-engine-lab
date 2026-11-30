@@ -57,3 +57,7 @@ The C++ contracts are source-level APIs, separate from the approved evaluator C 
 See [contract notes](docs/m0-contracts.md) and
 [third-party license inventory](THIRD_PARTY_LICENSES.md). This project does not
 assign a license to the project's original code.
+
+## E3 — NNUE A
+
+NNUE A is an accepted, opt-in native research evaluator; Material remains the default. See [E3 research and integration](docs/e3-nnue-a.md) and [local build / engine registration](evaluators/nnue-a/README.md). No downloads or NNUE linkage occur in the default native/WASM builds.
