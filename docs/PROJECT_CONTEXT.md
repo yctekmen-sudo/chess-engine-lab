@@ -1,5 +1,7 @@
 # Chess Engine Lab — Project Context
 
+**Evaluator family naming decision (2026-12-01):** MAT, H-PST, L-PST, H-CPST, L-CPST, NNUE-A are the accepted canonical names. See [evaluator catalog](evaluators.md). L-PST is the frozen PS5.3 candidate, selectable native-only; MAT remains default. Preserve module IDs, exact policy identity, historical registrations and evidence. Contextual families are separate research; no automatic policy inheritance.
+
 **Playing-strength reference decision (2026-11-27):** PR #57 is merged. Material remains the packaged default and computational baseline; C1 is the principal playing-strength reference. Learned PST integration is deferred pending the separate training research. Playing strength is the principal evaluator acceptance criterion; offline ranking and tactical puzzles are supplementary. Every engine integration must include a direct performance comparison against exact pre-integration `main`. See [E2 research checkpoint](e2-research-summary.md) and [local playing-strength validation](playing-strength.md).
 
 **Evaluator selection decision (2026-11-25):** Material remains the production default for the S2.1 + E1-C1 candidate; C1 (material + PST) is accepted as a selectable evaluator. The primary selective-search development baseline is material, with C1 as a secondary control. QS pruning policy is keyed to exact evaluator identity/configuration; unrecognized identities receive neither SEE nor delta pruning. See [S2.1 PVS and E1-C1](s2-pvs-e1.md); integration validation and publication remain pending.
