@@ -21,6 +21,23 @@ check implementation and current contracts before treating a feature as present.
   decisions change. Handoff maintenance does not grant permission to commit,
   push, create a PR or merge; the authorization rules below still apply.
 
+## Conversation capacity monitoring (experimental CAS2)
+
+- Long-running ChatGPT project conversations shall follow the [CAS2 monitoring
+  protocol](docs/conversation-capacity-monitoring.md). Read it at startup and
+  maintain its rolling counters without requiring user intervention. This
+  experiment does not automatically apply to Codex sessions.
+- Maximize productive conversation length and context development while
+  minimizing unnecessary handoffs and reducing the odds of abrupt termination.
+  Occasional unexpected termination is an acceptable trade-off against overly
+  conservative warnings. Favor handoffs at natural development milestones.
+- Warnings are advisory, not validation gates or mandatory stopping criteria.
+  Consider the expected workload of upcoming tasks. Never present the proxy as
+  actual remaining context capacity or a calibrated termination probability.
+- Preserve all existing project validation, baseline-comparison, and publication
+  authorization requirements. The monitoring protocol grants no additional
+  permission to commit, push, create a PR, merge, or run Full CI.
+
 ## Development workflow
 
 - ChatGPT supports architecture, planning, and design review. Codex in VS Code
