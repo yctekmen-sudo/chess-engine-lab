@@ -21,6 +21,10 @@ inline QPruningPolicy q_pruning_policy(const EvaluationIdentity &id) {
   if(id.module_id=="org.chesslab.experimental.e1.materialpst" && id.abi_major==2 &&
      id.module_version=="1.0.0" && id.canonical_configuration=="{}")
     return material_pst_qpolicy;
+  // Exact PS5.3/PS6-qualified L-PST identity; no family-name matching.
+  if(id.module_id=="org.chesslab.experimental.r8strength.h53-n05-q10-k20" && id.abi_major==2 &&
+     id.module_version=="1.0.0" && id.canonical_configuration=="{}")
+    return material_pst_qpolicy;
   return {};
 }
 } // namespace chess_lab::detail
