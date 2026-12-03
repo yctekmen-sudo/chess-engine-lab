@@ -72,6 +72,8 @@ check implementation and current contracts before treating a feature as present.
 
 ## Architecture and boundaries
 
+- Compatible evaluators must implement and validate exact incremental fast paths before production readiness. Preserve independent snapshot reference/fallback and exact artifact/identity qualification; compare equivalent search results and direct performance against exact pre-integration `main`. Specialize evaluators independently for strength and throughput; share computational primitives when useful without requiring interchangeable ordinary/contextual banks or runtime modularity.
+
 - `engine/include/chess_lab/` defines repository-owned contracts.
   `engine/src/chess_core.cpp` adapts the vendored rules library; do not expose
   third-party rules types through public interfaces.

@@ -186,6 +186,7 @@ EvaluatorModule EvaluatorModule::native(const std::string &path) {
   s->negotiate(entry);
   if(s->artifact==IE_MATERIAL_SHA256) s->ie_kind=1;
   else if(s->artifact==IE_C1_SHA256) s->ie_kind=5;
+  else if(s->artifact==IE_LPST_SHA256) s->ie_kind=6;
   return EvaluatorModule(s);
 #endif
 }

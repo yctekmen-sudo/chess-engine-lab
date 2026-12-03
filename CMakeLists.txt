@@ -111,9 +111,9 @@ if(NOT EMSCRIPTEN)
   set(ie_hash_header "${ie_hash_dir}/ie_provider_hashes.hpp")
   add_custom_command(OUTPUT "${ie_hash_header}"
     COMMAND "${CMAKE_COMMAND}" "-DMATERIAL=$<TARGET_FILE:material_evaluator>"
-      "-DC1=$<TARGET_FILE:material_pst_evaluator>" "-DOUTPUT=${ie_hash_header}"
+      "-DC1=$<TARGET_FILE:material_pst_evaluator>" "-DLPST=$<TARGET_FILE:learned_pst_evaluator>" "-DOUTPUT=${ie_hash_header}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/ie-provider-hashes.cmake"
-    DEPENDS material_evaluator material_pst_evaluator "${CMAKE_CURRENT_SOURCE_DIR}/scripts/ie-provider-hashes.cmake"
+    DEPENDS material_evaluator material_pst_evaluator learned_pst_evaluator "${CMAKE_CURRENT_SOURCE_DIR}/scripts/ie-provider-hashes.cmake"
     VERBATIM)
   add_custom_target(ie_provider_hashes DEPENDS "${ie_hash_header}")
   add_dependencies(chess_evaluation ie_provider_hashes)
@@ -561,4 +561,12 @@ if(BUILD_TESTING)
     add_test(NAME ie_incremental_state COMMAND ie_incremental_state)
   endif()
   set_tests_properties(ie_incremental_state PROPERTIES TIMEOUT 120)
+endif()
+
+if(BUILD_TESTING AND NOT EMSCRIPTEN)
+  add_executable(lpst_state tests/search/lpst_state.cpp)
+  target_link_libraries(lpst_state PRIVATE chess_core)
+  target_include_directories(lpst_state PRIVATE engine/src/search)
+  add_test(NAME lpst_state COMMAND lpst_state)
+  set_tests_properties(lpst_state PROPERTIES TIMEOUT 120)
 endif()
