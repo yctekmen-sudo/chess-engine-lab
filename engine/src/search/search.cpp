@@ -24,6 +24,8 @@
 #include <type_traits>
 #include <charconv>
 #include "ie2_state.hpp"
+#include "lpst_state.hpp"
+#include <memory>
 #include <string_view>
 
 namespace chess_lab {
@@ -1036,7 +1038,7 @@ struct IEOriginalNodeLayout {
 static_assert(sizeof(ChessEvalCentipawns)==4);
 static_assert(sizeof(PreparedNode)<=sizeof(IEOriginalNodeLayout)+8);
 struct IEPolicy {
-  unsigned mode=0; // 0 snapshot fallback, 1 material eager, 5 C1 eager
+  unsigned mode=0; // 0 snapshot fallback, 1 material eager, 5 C1 eager, 6 L-PST
   std::array<int,5> weights{};
 #if CHESS_LAB_IE_DIAGNOSTICS
   bool trace=false,verify=false;
@@ -1048,7 +1050,10 @@ IEPolicy ie_policy(const ChessCore &core,const Evaluator &e) {
   const auto kind=detail::incremental_evaluator_kind(e);
   const auto &id=e.identity();
   if(id.abi_major!=2 || id.abi_minor!=0 || id.snapshot_major!=1 || id.snapshot_minor!=0)return p;
-  if(kind==5 && id.module_id=="org.chesslab.experimental.e1.materialpst" &&
+  if(kind==6 && id.module_id=="org.chesslab.experimental.r8strength.h53-n05-q10-k20" &&
+      id.module_version=="1.0.0" && id.canonical_configuration=="{}") {
+    p.mode=6;
+  } else if(kind==5 && id.module_id=="org.chesslab.experimental.e1.materialpst" &&
      id.module_version=="1.0.0" && id.canonical_configuration=="{}") {
     p.mode=5;
   } else if(kind==1 && id.module_id=="org.chesslab.material" && id.module_version=="2.0.0") {
@@ -1346,14 +1351,29 @@ struct Traversal {
   detail::OrderingTree::Index ordering_node = 0;
   int ordering_ply = 0;
   const IEPolicy ie=ie_policy(core,evaluator);
-  // Optional inline array: reserve bounded frame storage, initialize only for C1.
+  // The const IE policy fixes the active member for this traversal's lifetime.
+  // No type tag or per-access dispatch: the existing mode checks guard all uses.
   using IE2Frames=std::array<detail::ie2::State,66>;
-  std::optional<IE2Frames> ie2_frames=ie.mode==5 ? std::optional<IE2Frames>(std::in_place) : std::nullopt;
+  using LPSTFrames=std::array<detail::lpst::State,66>;
+  union IEFrames {
+    unsigned char inactive;
+    IE2Frames c1;
+    LPSTFrames lpst;
+    explicit IEFrames(unsigned mode) noexcept : inactive{} {
+      if(mode==5) std::construct_at(std::addressof(c1));
+      else if(mode==6) std::construct_at(std::addressof(lpst));
+    }
+  };
+  static_assert(std::is_trivially_destructible_v<IE2Frames> && std::is_trivially_destructible_v<LPSTFrames>);
+  static_assert(sizeof(IEFrames)==sizeof(LPSTFrames));
+  IEFrames ie_frames{ie.mode};
 #if CHESS_LAB_IE_DIAGNOSTICS
   std::uint64_t ie_requests=0,ie_full=0,ie_delta_updates=0,ie_copies=0,
     ie_children=0,ie_quiet=0,ie_capture=0,ie_promotion=0,ie_seed=0,
     ie_verified=0,ie_cache_reads=0,ie_qrequests=0,ie_ep=0,ie_castle=0;
   ~Traversal() {
+    if(ie.trace) std::fprintf(stderr,"CELAB_IE_STORAGE shared_bytes=%zu traversal_bytes=%zu mode=%u\n",sizeof(IEFrames),sizeof(Traversal),ie.mode);
+    if(ie.trace && ie.mode==6) std::fprintf(stderr,"CELAB_LPST state_bytes=%zu frame_bytes=%zu traversal_bytes=%zu\n",sizeof(detail::lpst::State),sizeof(LPSTFrames),sizeof(Traversal));
     if(ie.trace && ie.mode==5) std::fprintf(stderr,"CELAB_IE2 state_bytes=%zu frame_bytes=%zu traversal_bytes=%zu\n",sizeof(detail::ie2::State),sizeof(IE2Frames),sizeof(Traversal));
     if(ie.trace)std::fprintf(stderr,
       "CELAB_IE mode=%u requests=%llu full=%llu delta=%llu copies=%llu children=%llu quiet=%llu capture=%llu promotion=%llu seed=%llu verified=%llu cached=%llu qrequests=%llu ep=%llu castle=%llu original_node_bytes=%zu node_bytes=%zu move_bytes=%zu\n",
@@ -1378,7 +1398,7 @@ struct Traversal {
     return history.size()-root_history_size;
   }
   void ie2_seed(const PreparedNode &node) {
-    auto &state=(*ie2_frames)[ie2_index()];
+    auto &state=ie_frames.c1[ie2_index()];
     if(state.valid())return;
     const PreparedView view(node);
     const auto ref=ie_full_eval(view);
@@ -1388,10 +1408,10 @@ struct Traversal {
   }
   void ie2_update(const PreparedNode &node,const PreparedNode &parent,const OrderedMove &m) {
     const auto i=ie2_index();
-    if(!i || !(*ie2_frames)[i-1].valid())throw std::logic_error("IE2 missing parent state");
+    if(!i || !ie_frames.c1[i-1].valid())throw std::logic_error("IE2 missing parent state");
     const PreparedView view(parent);
-    auto &state=(*ie2_frames)[i];
-    state=detail::ie2::advance((*ie2_frames)[i-1],view.squares(),m.text.native_move());
+    auto &state=ie_frames.c1[i];
+    state=detail::ie2::advance(ie_frames.c1[i-1],view.squares(),m.text.native_move());
     IE_DIAG(if(ie.trace)++ie_delta_updates);
     IE_DIAG(if(ie.verify) {
       const PreparedView child_view(node);
@@ -1401,6 +1421,22 @@ struct Traversal {
         throw std::logic_error("IE2 incremental C1 mismatch");
       if(ie.trace)++ie_verified;
     });
+  }
+  void lpst_seed(const PreparedNode& node) {
+    auto &s=ie_frames.lpst[ie2_index()];if(s.valid())return;
+    const PreparedView view(node);const auto ref=ie_full_eval(view);
+    s=detail::lpst::seed(view.squares());
+    if(s.score()!=ref)throw std::logic_error("LPST seed mismatch");
+    IE_DIAG(if(ie.trace)++ie_seed);
+  }
+  void lpst_update(const PreparedNode& node,const PreparedNode& parent,const OrderedMove& m) {
+    const auto i=ie2_index();if(!i||!ie_frames.lpst[i-1].valid())throw std::logic_error("LPST missing parent");
+    const PreparedView view(parent);auto &s=ie_frames.lpst[i];
+    s=detail::lpst::advance(ie_frames.lpst[i-1],view.squares(),m.text.native_move());
+    IE_DIAG(if(ie.trace)++ie_delta_updates);
+    IE_DIAG(if(ie.verify){const PreparedView cv(node);const auto rebuilt=detail::lpst::seed(cv.squares());
+      if(!s.equals(rebuilt)||s.score()!=evaluator.evaluate(s110_eval_snapshot(core,position,cv)))throw std::logic_error("LPST incremental mismatch");
+      if(ie.trace)++ie_verified;});
   }
   void ie_update(PreparedNode &node,const PreparedNode &parent,const OrderedMove &m) {
     if(ie_zero_delta(m)) {
@@ -1420,10 +1456,11 @@ struct Traversal {
   ChessEvalCentipawns ie_static(PreparedNode &node,const PositionSnapshot &s,bool q) {
     if(!ie.mode)return evaluator.evaluate(s110_eval_snapshot(core,position,s));
     IE_DIAG(if(ie.trace){++ie_requests;if(q)++ie_qrequests;});
+    if(ie.mode==6) {lpst_seed(node);IE_DIAG(if(ie.trace)++ie_cache_reads);return ie_frames.lpst[ie2_index()].score();}
     if(ie.mode==5) {
       ie2_seed(node);
       IE_DIAG(if(ie.trace)++ie_cache_reads);
-      return (*ie2_frames)[ie2_index()].score();
+      return ie_frames.c1[ie2_index()].score();
     }
     if(node.ie_score==INT32_MIN)node.ie_score=ie_full_eval(s);
     else { IE_DIAG(if(ie.trace)++ie_cache_reads); }
@@ -1516,6 +1553,7 @@ struct Traversal {
     try {
     // Eager initialization is deferred until the first actual root descent,
     // after the established terminal/cancellation checks, while board is parent.
+    if(ie.mode==6) lpst_seed(parent);
     if(ie.mode==5) ie2_seed(parent);
     if(ie.mode==1 && parent.ie_score==INT32_MIN) {
       const PreparedView view(parent);
@@ -1572,6 +1610,7 @@ struct Traversal {
             if(kind==detail::NativeBinaryMove::castling)++ie_castle;
           });
           if(ie.mode==1)ie_update(*prepared,parent,m);
+          else if(ie.mode==6)lpst_update(*prepared,parent,m);
           else ie2_update(*prepared,parent,m);
         }
         result.emplace(f(*prepared));
