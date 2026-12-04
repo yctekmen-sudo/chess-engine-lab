@@ -1,5 +1,7 @@
 # NNUE A — accepted E3 research evaluator
 
+**IE4 qualified local integration candidate:** `build.py --certify-engine` opts into a separate native engine bound to the SHA-256 of the newly built module. Without this option, the ordinary public ABI remains available. See [IE4 consolidation](../../docs/ie4-incremental-nnue.md). The original E3 description below is historical. For optional COMP1 builds with mixed MAT/H-PST and NNUE training, see the [NNUE-aware PGO recipe](../../docs/ie4-incremental-nnue.md#optional-comp1-build-with-nnue-aware-pgo).
+
 This native optional evaluator is the exact E3.3 A adapter, with unmodified NNUE evaluation and the existing generic external-evaluator search path. `org.chesslab.experimental.e3.nnueprobe`, 1.0.0, ABI v2, configuration `{}`. Its friendly profile name is **NNUE A**. The module returns White-perspective integer centipawns from the frozen HalfKP network. It uses SEE ordering in QS but neither SEE nor delta pruning; normal quiescence remains enabled. No experimental pruning switches are installed. Material remains the default and computational reference; C1 remains the native positional control. No incremental NNUE, WASM/mobile support, or public redistribution is claimed.
 
 ## Build on the machine where it will run
@@ -28,6 +30,6 @@ Use `npm` on Linux. Registration does not change any engine default or live proc
 
 ## Pinned dependencies / licensing
 
-- [NNUE Probe](https://github.com/dshawul/nnue-probe/tree/edcd97e998b0299f952786c68fe37f04a7ed7f0d), GPL-3.0; local clone retains upstream license/source and patch. The only patch makes network initialization report success and checks mapping failure. The evaluation algorithm is unchanged.
+- [NNUE Probe](https://github.com/dshawul/nnue-probe/tree/edcd97e998b0299f952786c68fe37f04a7ed7f0d), GPL-3.0; local clone retains upstream license/source and patch. The local patch checks mapping failure, exposes initialization and accumulator refresh/update bridges, and restricts upstream visibility for the private module protocol. The evaluation algorithm is unchanged.
 - [Stockfish network collection](https://github.com/official-stockfish/networks), `nn-04cf2b4ed1da.nnue`, 21,022,697 bytes, SHA-256 `04cf2b4ed1da5af054bbba92d559b43d41be8fdbc174b63a4bdaaec140a465c2`. This local research build fetches it separately and does not grant redistribution rights.
 - No upstream code, compiled module or weights are committed or included in the integration package. Do not distribute the resulting combined module or weights without resolving applicable GPL and network rights/obligations. CELab's existing original-source licensing is unchanged.

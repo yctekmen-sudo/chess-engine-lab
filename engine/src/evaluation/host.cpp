@@ -2,6 +2,8 @@
 #include "material.hpp"
 #include "material_pst.hpp"
 #include "snapshot.hpp"
+#include "ie4_session.hpp"
+#include <cstdio>
 #ifndef __EMSCRIPTEN__
 #include "ie_provider_hashes.hpp"
 #endif
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <atomic>
 #include <picosha2/picosha2.h>
 #ifndef __EMSCRIPTEN__
 #ifdef _WIN32
@@ -120,7 +123,7 @@ struct Evaluator::Impl {
   ChessEvalHandle handle = nullptr;
   EvaluationIdentity id;
   mutable std::mutex mutex;
-  bool usable = true;
+  std::atomic<bool> usable{true};
   ~Impl() {
     if (handle)
       module->api.destroy_evaluator(handle);
@@ -266,14 +269,20 @@ unsigned detail::incremental_evaluator_kind(const Evaluator &e) noexcept {
   return e.impl_->module->ie_kind;
 }
 bool Evaluator::usable() const {
-  std::lock_guard lock(impl_->mutex);
-  return impl_->usable;
+  // Instantaneous health observation, not a lease or evaluation barrier.
+  return impl_->usable.load(std::memory_order_acquire);
 }
+#ifdef CELAB_IE4E3_TEST_HOOK
+namespace detail { thread_local void (*ie4e3_under_generic_lock_hook)()=nullptr; }
+#endif
 ChessEvalCentipawns Evaluator::evaluate(const ChessEvalPosition &p) {
   std::lock_guard lock(impl_->mutex);
   if (!impl_->usable)
     throw EvaluationError("evaluator quarantined until replacement");
   try {
+#ifdef CELAB_IE4E3_TEST_HOOK
+    if(detail::ie4e3_under_generic_lock_hook)detail::ie4e3_under_generic_lock_hook();
+#endif
     require(validate(p) == 0, "invalid host snapshot");
     ChessEvalCentipawns score = INT32_MIN; // Detect success without writing output.
     std::array<char, 4096> e{};
@@ -298,4 +307,114 @@ Evaluator &EvaluationSelection::active() {
     throw EvaluationError("no evaluator selected");
   return *active_;
 }
+
+namespace detail {
+#ifdef CELAB_IE4_CERTIFIED_SHA
+namespace { constexpr bool verify = CELAB_IE4_VERIFY != 0; }
+IE4Session::IE4Session(Evaluator& evaluator,bool native,std::span<const PieceCode,64> root):e(evaluator) {
+  if(!native)return;
+  auto &p=*e.impl_;const auto &id=p.id;
+  if(id.provider!="native"||id.artifact_sha256!=CELAB_IE4_CERTIFIED_SHA||id.module_id!="org.chesslab.experimental.e3.nnueprobe"||id.module_version!="1.0.0"||id.canonical_configuration!="{}"||id.abi_major!=2||id.abi_minor!=0||id.snapshot_major!=1||id.snapshot_minor!=0)return;
+  unsigned total=0;
+  for(auto pc:root)total+=pc!=PieceCode::empty;
+#if CELAB_IE4_VERIFY
+  std::fprintf(stderr,"CELAB_IE4_DISPATCH pieces=%u threshold=13 enabled=%u\n",total,unsigned(total>=13 && total<=32));
+  std::fflush(stderr);
+#endif
+  if(total<13 || total>32)return;
+#ifndef __EMSCRIPTEN__
+#ifdef _WIN32
+  auto get=reinterpret_cast<IE4GetApi>(GetProcAddress(p.module->library,"celab_ie4_get_api"));
+#else
+  auto get=reinterpret_cast<IE4GetApi>(dlsym(p.module->library,"celab_ie4_get_api"));
+#endif
+  if(!get||get(6,&api,sizeof api)!=CHESS_EVAL_OK||!api.create||!api.destroy||!api.record||!api.eval||!api.eval_ready)throw EvaluationError("certified IE4 interface mismatch");
+  state=api.create(verify?1:0);if(!state)throw EvaluationError("IE4 allocation failed");
+#if CELAB_IE4_VERIFY
+  std::fprintf(stderr,"CELAB_IE4_ACTIVE mode=verify\n");std::fflush(stderr);
+#endif
+#endif
+}
+IE4Session::~IE4Session(){if(state)api.destroy(state);}
+#ifdef CELAB_IE4E1_TEST_HOOK
+// Only in the separately compiled race-test executable, never timed.
+thread_local void (*ie4e1_after_record_hook)()=nullptr;
+#endif
+void IE4Session::record(std::size_t ply,const IE4Dirty &d,const ChessEvalPosition *p){
+  auto &impl=*e.impl_;
+  // Certified module only; accumulator state is traversal-private.
+  // Generic/snapshot evaluation and failure publication retain the mutex.
+  if(!impl.usable.load(std::memory_order_acquire))throw EvaluationError("evaluator quarantined until replacement");
+  if(!state || ply>=66 || (p && validate(*p)!=0) || api.record(state,static_cast<uint32_t>(ply),&d,p)!=CHESS_EVAL_OK){
+    // Serialize failure publication with generic/snapshot scoring.
+    std::lock_guard guard(impl.mutex);
+    impl.usable.store(false,std::memory_order_release);
+    throw EvaluationError("IE4 invalid eager child state");
+  }
+#ifdef CELAB_IE4E1_TEST_HOOK
+  if(ie4e1_after_record_hook)ie4e1_after_record_hook();
+#endif
+  // Successful record linearizes here. Discard traversal on quarantine;
+  // no private frame is published to any other traversal.
+  if(!impl.usable.load(std::memory_order_acquire))throw EvaluationError("evaluator quarantined until replacement");
+  eager_ready=true;
+}
+ChessEvalCentipawns IE4Session::evaluate(std::size_t ply,const ChessEvalPosition &p) {
+  auto &impl=*e.impl_;std::lock_guard guard(impl.mutex);
+  if(!impl.usable)throw EvaluationError("evaluator quarantined until replacement");
+  try {
+    require(ply<66 && validate(p)==0,"invalid IE4 host snapshot/ply");
+    ChessEvalCentipawns score=INT32_MIN;std::array<char,4096> err{};
+    check(api.eval(state,static_cast<uint32_t>(ply),&p,&score,err.data(),err.size()),err);
+    require(score>=CHESS_EVAL_CP_MIN&&score<=CHESS_EVAL_CP_MAX,"IE4 score outside centipawn range");
+    if(verify){ChessEvalCentipawns ref=INT32_MIN;err.fill(0);check(impl.module->api.evaluate(impl.handle,&p,&ref,err.data(),err.size()),err);require(ref==score,"IE4 full evaluation mismatch");}
+    return score;
+  }catch(const std::exception &error){impl.usable=false;throw EvaluationError(error.what());}
+}
+
+#ifdef CELAB_IE4E2_TEST_HOOK
+thread_local void (*ie4e2_after_score_hook)()=nullptr;
+#endif
+ChessEvalCentipawns IE4Session::evaluate_ready(std::size_t ply,Side side,const ChessEvalPosition *p) {
+  auto &impl=*e.impl_;
+  if(!impl.usable.load(std::memory_order_acquire))throw EvaluationError("evaluator quarantined until replacement");
+  ChessEvalCentipawns score=INT32_MIN;
+  try {
+    require(state && direct_ready() && ply>0 && ply<66 && (side==Side::white || side==Side::black),"invalid IE4 ready state/ply");
+    const auto player=side==Side::white?0u:1u;
+    require(bool(p)==verify && (!p || (validate(*p)==0 && p->side_to_move==player)),"invalid IE4 ready verification snapshot");
+    std::array<char,4096> err{};
+    check(api.eval_ready(state,static_cast<uint32_t>(ply),player,p,&score,err.data(),err.size()),err);
+    require(score>=CHESS_EVAL_CP_MIN&&score<=CHESS_EVAL_CP_MAX,"IE4 ready score outside centipawn range");
+    if(verify){
+      // Generic ABI oracle retains the original serialization. Guard releases
+      // before exception handling below reacquires it to publish failure.
+      std::lock_guard guard(impl.mutex);
+      require(impl.usable.load(std::memory_order_acquire),"evaluator quarantined until replacement");
+      try {
+        ChessEvalCentipawns ref=INT32_MIN;err.fill(0);
+        check(impl.module->api.evaluate(impl.handle,p,&ref,err.data(),err.size()),err);
+        require(ref==score,"IE4 ready full evaluation mismatch");
+      }catch(const std::exception &){
+        impl.usable.store(false,std::memory_order_release);
+        throw;
+      }
+    }
+  }catch(const std::exception &error){
+    std::lock_guard guard(impl.mutex);
+    impl.usable.store(false,std::memory_order_release);
+    throw EvaluationError(error.what());
+  }
+#ifdef CELAB_IE4E2_TEST_HOOK
+  if(ie4e2_after_score_hook)ie4e2_after_score_hook();
+#endif
+  // The final acquire is the success linearization point, not a promise
+  // that quarantine cannot be published after this check and before return.
+  if(!impl.usable.load(std::memory_order_acquire))throw EvaluationError("evaluator quarantined until replacement");
+  return score;
+}
+
+#endif // CELAB_IE4_CERTIFIED_SHA
+}
+
 } // namespace chess_lab

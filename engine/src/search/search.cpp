@@ -9,6 +9,8 @@
 #include "q_pruning_policy.hpp"
 #include "../native_move_batch.hpp"
 #include "../evaluation/native_eval_snapshot.hpp"
+#include "../evaluation/ie4_session.hpp"
+#include "ie4_delta.hpp"
 #include "../native_undo_fastpath.hpp"
 #include <algorithm>
 #include <array>
@@ -1351,6 +1353,9 @@ struct Traversal {
   detail::OrderingTree::Index ordering_node = 0;
   int ordering_ply = 0;
   const IEPolicy ie=ie_policy(core,evaluator);
+#ifdef CELAB_IE4_CERTIFIED_SHA
+  detail::IE4Session ie4{evaluator,bool(native_chess_core(core)),history.back().pieces};
+#endif
   // The const IE policy fixes the active member for this traversal's lifetime.
   // No type tag or per-access dispatch: the existing mode checks guard all uses.
   using IE2Frames=std::array<detail::ie2::State,66>;
@@ -1454,6 +1459,20 @@ struct Traversal {
     });
   }
   ChessEvalCentipawns ie_static(PreparedNode &node,const PositionSnapshot &s,bool q) {
+#ifdef CELAB_IE4_CERTIFIED_SHA
+    if(ie4.active()) {
+      const auto ply=ie2_index();
+      if(ply && ie4.direct_ready()) {
+#if CELAB_IE4_VERIFY
+        const auto snapshot=s110_eval_snapshot(core,position,s);
+        return ie4.evaluate_ready(ply,s.side_to_move(),&snapshot);
+#else
+        return ie4.evaluate_ready(ply,s.side_to_move(),nullptr);
+#endif
+      }
+      return ie4.evaluate(ply,s110_eval_snapshot(core,position,s));
+    }
+#endif
     if(!ie.mode)return evaluator.evaluate(s110_eval_snapshot(core,position,s));
     IE_DIAG(if(ie.trace){++ie_requests;if(q)++ie_qrequests;});
     if(ie.mode==6) {lpst_seed(node);IE_DIAG(if(ie.trace)++ie_cache_reads);return ie_frames.lpst[ie2_index()].score();}
@@ -1599,6 +1618,17 @@ struct Traversal {
       using T = decltype(f(*prepared));
       std::optional<T> result;
       try {
+#ifdef CELAB_IE4_CERTIFIED_SHA
+        if(ie4.active()) {
+          const PreparedView view(parent);
+          const auto dirty=detail::ie4_dirty(view.squares(),m.text.native_move());
+          if(ie4.needs_snapshot(dirty)) {
+            const PreparedView child(*prepared);
+            const auto snapshot=s110_eval_snapshot(core,position,child);
+            ie4.record(ie2_index(),dirty,&snapshot);
+          } else ie4.record(ie2_index(),dirty,nullptr);
+        }
+#endif
         if(ie.mode) {
           IE_DIAG(if(ie.trace) {
             ++ie_children;

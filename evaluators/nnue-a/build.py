@@ -28,7 +28,7 @@ def check_platform():
         require(bool(flags) and all('avx2' in x for x in flags),'Linux reports AVX2 unavailable')
     else: raise RuntimeError('Only native Windows x64 and Linux x86-64 are supported')
 
-def build(repo,out,engine,timeout=900,network_file=None):
+def build(repo,out,engine,timeout=900,network_file=None,certify_engine=False):
     repo, out, engine=map(lambda x:P(x).resolve(),(repo,out,engine))
     require(engine.is_file(),'Build CELab chess_lab_uci first: '+str(engine))
     require((repo/'engine/include/chess_lab/chess_eval_abi_v2.h').is_file(),'CELab ABI v2 header not found')
@@ -59,7 +59,14 @@ def build(repo,out,engine,timeout=900,network_file=None):
     src=up/'src/nnue.cpp';s=src.read_text();old='bool success = verify_net(evalData, size);'
     require(s.count(old)==1,'Upstream initialization anchor mismatch')
     src.write_text(s.replace(old,'bool success = evalData && verify_net(evalData, size);')+'\nextern "C" bool celab_load_network(const char* p) { return load_eval_file(p); }\n')
-    (out/'probe.patch').write_text(get(['git','diff','--','src/nnue.cpp'],up)+'\n',encoding='utf8')
+    with src.open("a",encoding="utf8") as f: f.write('\nextern "C" void celab_ie4_refresh(int player,int* pcs,int* sq,NNUEdata* frame) { Position p{}; p.player=player; p.pieces=pcs; p.squares=sq; p.nnue[0]=frame; refresh_accumulator(&p); }\nextern "C" bool celab_ie4_update(int player,int* pcs,int* sq,NNUEdata* frame,NNUEdata* parent) { Position p{}; p.player=player; p.pieces=pcs; p.squares=sq; p.nnue[0]=frame; p.nnue[1]=parent; return update_accumulator(&p); }\n')
+    header=up/'src/nnue.h'
+    h=header.read_text()
+    for old in ('DLLExport EXTERNC __declspec(dllexport)','DLLExport EXTERNC __declspec(dllimport)'):
+        require(h.count(old)==1,'upstream visibility anchor mismatch')
+        h=h.replace(old,'DLLExport EXTERNC')
+    header.write_text(h)
+    (out/'probe.patch').write_text(get(['git','diff','--','src/nnue.cpp','src/nnue.h'],up)+'\n',encoding='utf8')
     adapter=out/'adapter-source';adapter.mkdir()
     for name in ('CMakeLists.txt','adapter.cpp'):
         shutil.copyfile(HERE/name,adapter/name);require(sha(HERE/name)==sha(adapter/name),'Source copy mismatch')
@@ -68,12 +75,23 @@ def build(repo,out,engine,timeout=900,network_file=None):
     lib=cmake_out/('e3_nnue.dll' if os.name=='nt' else 'libe3_nnue.so');require(lib.is_file(),'Expected evaluator library not built')
     verify(lib,out)
     require(sha(net)==NET_SHA,'Network changed during build')
+    if certify_engine:
+        # Explicit local opt-in. No certification is inferred from module identity.
+        # Configure a separate build; never overwrite the bootstrap executable.
+        engine_build=out/'eng'
+        require(not engine_build.exists(),'certified engine build directory already exists')
+        run(['cmake','--preset','native-release','-B',engine_build,
+             '-DCELAB_IE4_CERTIFIED_SHA='+sha(lib),'-DCELAB_IE4_VERIFY=OFF',
+             '-DCELAB_IE4_TEST_HOOKS=OFF',*flags],repo)
+        run(['cmake','--build',engine_build,'--parallel','2','--target','chess_lab_uci'],repo)
+        engine=engine_build/('chess_lab_uci.exe' if os.name=='nt' else 'chess_lab_uci')
+        require(engine.is_file(),'certified engine executable missing')
     config=engine_config(engine,lib)
-    profile={'schema':1,'label':'NNUE A','module_id':MODULE,'module_version':'1.0.0','abi_major':2,'configuration':{},'qs_pruning':{'see':False,'delta':False},'probe_revision':UP,'network_sha256':NET_SHA,'config':config,'artifacts':{str(engine):sha(engine),str(lib):sha(lib),str(net):sha(net)},'source_sha256':{n:sha(HERE/n) for n in ('adapter.cpp','CMakeLists.txt','verify.py','build.py','support.py','register.mjs')}}
+    profile={'schema':1,'label':'NNUE A','module_id':MODULE,'module_version':'1.0.0','abi_major':2,'configuration':{},'qs_pruning':{'see':False,'delta':False},'probe_revision':UP,'network_sha256':NET_SHA,'config':config,'artifacts':{str(engine):sha(engine),str(lib):sha(lib),str(net):sha(net)},'ie4_certified_engine':bool(certify_engine),'source_sha256':{n:sha(HERE/n) for n in ('adapter.cpp','CMakeLists.txt','verify.py','build.py','support.py','register.mjs')}}
     (out/'profile.json').write_text(json.dumps(profile,indent=2)+'\n',encoding='utf8')
     print('[NNUE A] Ready:',out/'profile.json',flush=True)
     return lib,profile
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--out',required=True);ap.add_argument('--repo',default=str(HERE.parents[1]));ap.add_argument('--engine');ap.add_argument('--network-file');ap.add_argument('--command-timeout',type=int,default=900);a=ap.parse_args();require(a.command_timeout>0,'Invalid timeout');repo=P(a.repo).resolve();engine=P(a.engine) if a.engine else repo/'build/native-release'/('chess_lab_uci.exe' if os.name=='nt' else 'chess_lab_uci');build(repo,P(a.out),engine,a.command_timeout,a.network_file)
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--out',required=True);ap.add_argument('--repo',default=str(HERE.parents[1]));ap.add_argument('--engine');ap.add_argument('--network-file');ap.add_argument('--certify-engine',action='store_true',help='Build a separate engine with the exact locally built module SHA-256');ap.add_argument('--command-timeout',type=int,default=900);a=ap.parse_args();require(a.command_timeout>0,'Invalid timeout');repo=P(a.repo).resolve();engine=P(a.engine) if a.engine else repo/'build/native-release'/('chess_lab_uci.exe' if os.name=='nt' else 'chess_lab_uci');build(repo,P(a.out),engine,a.command_timeout,a.network_file,a.certify_engine)
 if __name__=='__main__':main()
