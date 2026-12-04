@@ -20,7 +20,7 @@ struct EvaluationIdentity {
   std::string fingerprint;
 };
 class Evaluator;
-namespace detail { unsigned incremental_evaluator_kind(const Evaluator &) noexcept; }
+namespace detail { class IE4Session; unsigned incremental_evaluator_kind(const Evaluator &) noexcept; }
 class EvaluatorModule {
 public:
   static EvaluatorModule native(const std::string &path);
@@ -59,6 +59,7 @@ private:
   std::unique_ptr<Impl> impl_;
   explicit Evaluator(std::unique_ptr<Impl> impl);
   friend class EvaluatorModule;
+  friend class detail::IE4Session;
   friend unsigned detail::incremental_evaluator_kind(const Evaluator &) noexcept;
 };
 // The owner serializes replacement with searches. Successful replacements emit

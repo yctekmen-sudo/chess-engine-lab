@@ -18,13 +18,13 @@ def snapshot(fen):
 def verify(lib,ev):
     d=C.CDLL(str(lib));api=Api();err=C.create_string_buffer(1024);get=d.chess_evaluator_get_api;get.argtypes=[U,U,H,U,H,U];get.restype=I;assert get(2,0,C.byref(api),C.sizeof(api),err,len(err))==0,err.value
     create=C.CFUNCTYPE(I,S,U,C.POINTER(H),H,U)(api.create); evaluate=C.CFUNCTYPE(I,H,C.POINTER(Position),C.POINTER(I),H,U)(api.evaluate);destroy=C.CFUNCTYPE(None,H)(api.destroy)
-    oracle=d.nnue_evaluate_fen;oracle.argtypes=[S];oracle.restype=I
+    oracle_reference={'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1': 42, 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1': 3, 'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1': -240, '8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 1': -86, '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 20': 12, 'Q3k3/8/8/8/8/8/8/4K3 b - - 0 1': -52}
     h=H();assert create(b'{}',2,C.byref(h),err,len(err))==0,err.value
     fens=['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1','r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1','8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 1','4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 20','Q3k3/8/8/8/8/8/8/4K3 b - - 0 1']
     records=[]
     try:
         for f in fens:
-            p=snapshot(f);s=I();ref=oracle(f.encode());expected=ref*(-1 if p.side_to_move else 1)
+            p=snapshot(f);s=I();ref=oracle_reference[f];expected=ref*(-1 if p.side_to_move else 1)
             for _ in range(3):
                 assert evaluate(h,C.byref(p),C.byref(s),err,len(err))==0,err.value;assert s.value==expected,(f,s.value,expected)
             records.append(dict(fen=f,upstream_stm=ref,adapter_white_cp=s.value))

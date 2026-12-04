@@ -11,3 +11,10 @@ else()
  target_compile_options(e3_nnue PRIVATE -mavx2 -msse4.1)
  target_compile_definitions(e3_nnue PRIVATE USE_AVX2 USE_SSE41 USE_SSE3 USE_SSE2 USE_SSE)
 endif()
+
+# E0.1: only the approved public ABI and certified private API are exported.
+set_target_properties(e3_nnue PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+if(NOT WIN32)
+ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/exports.map" "{ global: chess_evaluator_get_api; celab_ie4_get_api; local: *; };\n")
+ target_link_options(e3_nnue PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_BINARY_DIR}/exports.map")
+endif()
