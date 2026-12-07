@@ -10,6 +10,7 @@ These are the canonical **human-facing evaluator family names**. They are not re
 | **H-CPST** | Contextual PST, handcrafted base | Reserved name for the separate contextual research; not a packaged implementation |
 | **L-CPST** | Contextual PST, learned base | Reserved name for the separate contextual research; not a packaged implementation |
 | **NNUE-A** | HalfKP NNUE | E3 accepted optional local recipe; `org.chesslab.experimental.e3.nnueprobe` 1.0.0; see [NNUE A recipe](../evaluators/nnue-a/README.md) |
+| **CG-NNUE** | Context-gated NNUE with local spatial features | Approved research family name only; no packaged implementation, module identity or qualified policy; see [architecture roadmap](cg-nnue-architecture-roadmap.md) |
 
 H/L in a contextual family refers to the **base tables**, not necessarily the source of its contextual coefficients. The MAT, H-PST and NNUE-A existing binary metadata and existing registrations are deliberately left unchanged in this integration; old labels are compatibility aliases. L-PST's new module display name is `L-PST`.
 
