@@ -2,6 +2,8 @@
 
 **Research architecture and development roadmap — 2026-12-07 (America/New_York)**
 
+**Current checkpoint:** CG0–CG1.3 accepted; CG1.4 native policy inference next. See section 10 for the latest decisions, budget and coordination with Part16. Earlier proposed stage descriptions are retained as historical context.
+
 Status: approved family name and research roadmap; no production implementation or evaluator replacement accepted. This document records the transition from the IART research program to CG-NNUE. Historical IART experiment IDs are immutable. TKE (Transformer Knowledge Efficiency) remains independent. Repository context inspected at `28ef92c55aa3e56eb29641fc203ab35453206827` on `main`; this is a documentation reference, not the future integration benchmark baseline. Follow [AGENTS.md](../AGENTS.md), [project context](PROJECT_CONTEXT.md), [current status](CURRENT_STATUS.md), [evaluator catalog](evaluators.md), [incremental NNUE](ie4-incremental-nnue.md) and [playing-strength validation](playing-strength.md).
 
 ## 1. Purpose and enduring decisions
@@ -152,3 +154,103 @@ SHA-256 fingerprints below were calculated from the uploaded archive bytes while
 | `IARTN1-v1-evidence.zip` | `1960f511aac9fab4718ebda1e6c9372e910577a514d4913475d968c77046ab0e` |
 
 Supporting protocols: `CELab-IART-0-v1.zip`, `CELab-IART-0-v2.zip`, `CELab-IART-0b-v1.zip`, `CELab-IART-0c-v1.zip`, `CELab-IART-1-v1.zip`, `CELab-IART-1b-v1.zip`, `CELab-IART-D0-v1.zip`, `CELab-IART-D1-v1.zip`, `CELab-IART-N0-v1.zip`, `CELab-IART-N1-v1-repair-v2.zip`. Keep the original v1 and partial evidence for provenance. TKE handoff and evidence remain separate.
+
+
+## 10. Accepted CG0–CG1.3 checkpoint and coordinated development (2026-12-07)
+
+**Current decision:** CG0, CG1.1, CG1.2 and CG1.3 are accepted research findings, not production implementation acceptance. The immediate next experiment is CG1.4 (native policy inference), not CG0. Earlier sections preserve the IART-to-CG rationale and original proposed roadmap; this section supersedes their dated next-action and budget statements. CG-P (policy/search guidance) and CG-V (position evaluation) are distinct research objectives within CG-NNUE. The ungated local derivative is the leading CG-P candidate; retain the name CG-NNUE for the wider research family. Explicit transformer attention remains suspended; TKE is separate.
+
+### 10.1 CG0 — value computation
+
+Two frozen N1 local models, 4,000 archived position comparisons, 31 traversal roots and 900 traversal observations. Maximum folded WDL error about 1.91e-6 (FP32 tolerance, not exact integer parity). Folding the linear WDL head through the spatial projection reduces the additional value bank from 4,096 to 96 values per perspective. Value-only isolated spatial readout: original 15.44 us, folded direct 6.87 us, ready 96-value bank 2.02 us; the last excludes maintenance. Amortized paired speedups of direct/rebuilt folded paths versus original about 1.36–1.66x across simulated request frequencies. Eager maintenance generally loses; accept on-demand folded spatial value computation, retain direct and rebuilt controls, and defer persistent banks. Global accumulator remains incremental in the target architecture. Empty-square bias folding is a candidate optimization, not an automatic win.
+
+### 10.2 CG1.1 — learning efficiency
+
+Four architectures, 30K and 100K training positions, two seeds (20261207, 20261208), 16 models, 192 epochs, 113K unique sampled games/positions total, 76K new BT4 targets. Train BF16, validate FP32. Reuse 497 total label/cache chunks (200 prior plus 297 new). The 4K CG test set was fresh for this experiment; thereafter regression only. 2K validation and older test sets kept distinct. At 2,350 optimizer steps, both local variants gained ~4.38 pp in top-1 agreement from 30K to 100K versus ~1.23 pp for dense direct. This is not equal elapsed time. 100K gated versus dense direct paired bootstrap top-1 advantage +7.49 pp (95% position-bootstrap interval +6.28 to +8.69); ungated versus dense +8.11 pp (+6.90 to +9.35). Gated versus ungated −0.63 pp (−1.28 to +0.01); policy TV improved by 1.17 pp with gating. Only two seeds; no population-of-models confidence claim.
+
+| Joint-trained model | 30K top-1 % | 100K top-1 % | 100K policy TV % | 100K expected-score MAE pp |
+|---|---:|---:|---:|---:|
+| Dense direct | 15.70 | 21.38 | 59.52 | 15.46 |
+| Dense matched | 15.36 | 19.76 | 60.06 | 15.39 |
+| CG32 | 21.64 | 28.86 | 53.92 | 15.84 |
+| Ungated | 22.10 | 29.49 | 55.09 | 16.01 |
+
+Local spatial branch yields stronger policy imitation than basic dense controls. No independent chess-strength or superior value claim. More width alone did not help the dense control. The ungated control demonstrates that gating is not necessary for most observed top-move gains.
+
+### 10.3 CG1.2 — specialization and widths
+
+Reused eight 100K joint checkpoints, trained 22 additional models (264 epochs), evaluated 30 total. Value-only, joint V+P and tested 4V+P; narrow 8/16-channel models. No new targets. Value-only objective = WDL KL + 2 times expected-score MSE. Joint uses value + policy KL. Tested weighted objective reduced policy quality without improving mean absolute value error; reject as preferred training objective (not all possible multitask weightings). Under identical value-only training CG16/32 reduce MAE by ~0.20 pp versus dense direct value, but neither beats the best dense joint MAE. Value-only can improve other loss/tail metrics, so CG-V remains open, not disproven.
+
+| Architecture | Joint MAE pp | Value-only MAE pp | Joint top-1 % | Joint policy TV % |
+|---|---:|---:|---:|---:|
+| Dense direct | 15.46 | 15.91 | 21.38 | 59.52 |
+| Dense matched | 15.39 | 15.90 | 19.76 | 60.06 |
+| Ungated | 16.01 | 15.89 | 29.49 | 55.09 |
+| CG8 | 16.00 | 15.77 | 28.36 | 54.66 |
+| CG16 | 16.14 | 15.71 | 28.98 | 54.16 |
+| CG32 | 15.84 | 15.70 | 28.86 | 53.92 |
+
+CG8 preserves most CG32 policy accuracy; retain CG8 and CG16, deprioritize CG32 as automatic default. Three-value ungated value folding exactly eliminates channel gating: dual FP32 state 24 bytes; 9.75 KiB table. Ready inference 12.60 us vs conventional 13.24 us, but dual incremental Python update 5.71 us vs reconstruction 4.36 us. Six ungated checkpoints pass make/undo; retain both direct and incremental for native evaluation. Numerical discrepancies ~3.1e-6 or less. No production readiness or independent value benefit established. User accepted separating CG-V and CG-P; pursue CG-P first.
+
+### 10.4 CG1.3 — policy inference without retraining
+
+Both seeds of dense direct, dense matched, ungated and CG8/16/32. 48,000 archived position comparisons, 3,072 optimized readout positions, 31 legal roots, 700 traversal and 360 isolated readout timing observations. Pinned policy vocabulary includes exact castling and promotion conventions. FP32 max archived policy/WDL error 3.81e-6, folded ungated policy 2.38e-6, traversal output 1.91e-6. All validation passed. No WDL calculation in timed policy path; full probabilities/softmax unnecessary for ranking.
+
+Ungated folding: T[s,t,o] = sum_c W[o,c,s] E[s,t,c], with 64 squares, 13 piece/empty states, 128 output dimensions. Build in FP64 then cast FP32. Runtime h = h_global + sum_s T[s,t_s,:]. For occupied-only variant subtract empty-square contribution offline and add constant bias. Table size 416 KiB (one full table); optional dual persistent state 1 KiB. Contextual variants remain mathematically distinct (gates cannot be folded away). Keep global nonlinear trunk separate from additive branch; shared feature update possible only with distinct slices, not by inserting spatial sum before nonlinearities.
+
+| Architecture | Top-1 % | Policy TV % | All-legal readout us |
+|---|---:|---:|---:|
+| Dense direct | 21.38 | 59.52 | 22.83 |
+| Dense matched | 19.76 | 60.06 | 73.55 |
+| CG8 | 28.36 | 54.66 | 30.10 |
+| CG16 | 28.98 | 54.16 | 28.44 |
+| CG32 | 28.86 | 53.92 | 39.03 |
+| Ungated folded | 29.49 | 55.09 | 22.21 |
+| Ungated original | 29.49 | 55.09 | 41.55 |
+| Ungated ready | 29.49 | 55.09 | 17.85 (maintenance excluded) |
+
+Average of per-seed median times on prepared global state; these are reference WSL FP32 NumPy timings, not native NPS. Across the same traversal, original ungated per-transition costs (all, every 4th, every 16th, leaves) = 21.26/5.11/1.26/13.86 us; folded = 11.90/3.03/0.72/8.48 us; conventional = 10.37/2.77/0.71/7.74 us. Folded same-model paired speedups 1.71/1.65/1.75/1.61x. No-policy overhead folded 0.115 us versus eager 3.958 us and per-ply copy 2.345 us. Policy subset sizes 4, 8, all legal did not show consistent benefit; initially score all eligible legal moves after invocation. Retain folded on-demand primary, occupied-square as native control, CG8/16 alternatives; reject tested gated bank reconstruction as preferred, defer persistent spatial policy state, deprioritize further BT4 imitation until search utility established. Top-move gain ~38% relative to dense direct; policy TV is better with contextual gating, which could still improve downstream ordering. Timings exclude global feature extraction/maintenance, rule processing and legal-index generation; include these in native benchmarks. Compare full actual cost, not inference-only latency.
+
+### 10.5 Training compute and budget
+
+Keep existing BF16 training/FP32 validation; FP8 student training is deferred because measured training cost has not warranted implementation/qualification effort. TKE's qualified FP8 teacher inference may be reused when large-scale BT4 label generation becomes a real bottleneck; do not assume inference kernels implement backward/optimizer steps. Reassess by measured time-to-quality. Hardware-aware design and integer SIMD inference remain eventual goals, separate from training precision.
+
+| Experiment | Actual runner seconds |
+|---|---:|
+| CG0 | 90.235 |
+| CG1.1 | 1421.685 |
+| CG1.2 | 1489.519 |
+| CG1.3 | 34.985 |
+
+Original approved 12.5-hour allocation; prior IART time approximately 2h42m. After CG1.3 approximately 3h33m consumed / 8h57m remaining, subject to rounding of earlier ledger. Actual runner time, not assistant prep time. Do not spend budget automatically. No further CG execution started at this checkpoint.
+
+### 10.6 Coordinate with Part16 selective search
+
+Shared destination: one CELab traversal, independent value provider and optional policy guidance; do not develop competing engines. Part16 owns heuristic/selective search (R3.6 dynamic LMR, B2, history preference, lazy ordering, later conventional pruning). CG-P owns native neural inference and policy ordering/invocation experiments. CG-V owns evaluation quality/efficiency with stronger feature and teacher controls. TKE owns transformer compute efficiency separately. The accepted Part16 candidate is not assumed merged. As of this handoff, retrieved discussion reports S4.1c.6b build qualification accepted, 6c COMP1 performance qualification kit prepared/pending; exact candidate SHA and completed performance evidence not retrieved. Recheck Part16 handoff/evidence before any search integration. GitHub main verified at PR #65 merge `c095457da9966578c10031c73cf85a134aa5e325` (documentation-only vs PR #64); no open PRs in inspection. Do not assume newer local experiments in main.
+
+CG1.4 is standalone and may proceed now. CG1.5 is convergence point: establish fixed pure ordering controls without LMR, then repeat with exact qualified accepted Part16 stack. Keep NNUE-A value and other search policies fixed. Compare heuristic-only, dense-policy, ungated folded, CG8/16; isolate neural vs history preference, combined vs replacement, TT/previous PV/tactical priorities. Try strong preexisting hints first where supported by accepted lazy traversal; only invoke policy if earlier moves do not cut off and remaining depth/expected benefit justify it. Preserve legality, canonical deterministic ties, completed-depth and draw/cancel semantics. A policy probability is not proof for pruning. Move order can change the selective tree under LMR; measure rather than demand identical values across different selective policies. Require equivalent reference/optimized implementations to match exactly within their defined arithmetic/search contract.
+
+| Next stage | Scope / gate |
+|---|---|
+| CG1.4 | Standalone native C++ FP32 policy inference, model export, legal binary-move encoding, independent reference and cross-platform parity; measure feature construction, global/spatial readout, legal logits, complete invocation, maintenance. No search policy changes yet. |
+| CG1.5a | Pure ordering without LMR; exact unselective correctness controls, nodes/time/cutoffs. |
+| CG1.5b | Same candidate on frozen, qualified Part16 selective stack; isolate LMR interactions. |
+| CG1.6 | Lazy/selective invocation by remaining depth and hint/cutoff availability; end-to-end break-even, not NPS alone. |
+| CG1.7 | History versus neural preference, replacement and combination; only after ordering benefit. |
+| Joint selective experiments | Policy-conditioned reductions or pruning only as separately approved experiments after ordering qualification. |
+| CG-V | Modern conventional NNUE features, independent Stockfish targets and matched-latency controls; no claim of evaluation replacement yet. |
+
+For neural ordering, if baseline per-node cost c, neural call latency L, invocation fraction f, and unchanged ordinary per-node cost, break-even node reduction is fL/(c+fL). Include independent global state maintenance M: replace fL by M+fL. Measure real invocation rate, cutoff rate, distribution of depth, re-searches, node types, elapsed time and equal-time playing strength; fixed-depth node savings alone do not establish net gain. Native model inference should be separately selectable, default off, no public ABI changes unless separately authorized. Part16 implementation details must be rechecked against actual source; do not copy old local candidate blindly. Mandatory exact pre-integration main performance comparison plus qualified experimental-stack control; Windows/WSL Standard and relevant COMP1, deterministic score/PV/cancellation/draw tests, native/WASM where applicable, explicit Full CI and publication approvals per AGENTS.md. No hosted CI.
+
+### 10.7 Evidence index — new checkpoints
+
+Archive hashes computed from actual uploaded bytes during this handoff. Full ZIPs remain local-only; no model/data redistribution authorization. Preserve original archive names.
+
+| Archive | SHA-256 |
+|---|---|
+| `CG0-v1-evidence.zip` | `9ebabfcd8a1d4c4e81283b518801f7b0a96669e93ed5bdcd00d266e1a1ef885c` |
+| `CG1.1-v1-evidence.zip` | `dcac2801a05525349190f03ddb55155a5108fe47906c51c67279c1527fd32f0d` |
+| `CG1.2-v1-evidence.zip` | `011dda25e9fbc5526ac5dcd6af352e7145ee1e01d8c6478bf17055c547fef883` |
+| `CG1.3-v1-evidence.zip` | `5bf7b40b9f2f9d12d54d1920ac7108aab9a57f8ba9bd33a1f286f1272e3ac514` |
+
+Kits: `CELab-CG0-v1.zip`, `CELab-CG1.1-v1.zip`, `CELab-CG1.2-v1.zip`, `CELab-CG1.3-v1.zip`. Continuity ZIP includes exact pinned checkpoint bytes for CG1.4, source and curated reports, not the full label caches. Preserve original local archives and WSL work directories; verify all input hashes.
