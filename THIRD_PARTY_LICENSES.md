@@ -78,3 +78,7 @@ No original source license is added by M7.
 ## Optional E3 NNUE A
 
 [NNUE Probe](https://github.com/dshawul/nnue-probe/tree/edcd97e998b0299f952786c68fe37f04a7ed7f0d) is GPL-3.0. The explicit local builder fetches its pinned source and the separately pinned Stockfish HalfKP network `nn-04cf2b4ed1da.nnue`; it retains upstream source, license and patch locally. No upstream source, network or resulting binary is vendored or distributed by CELab. Resolve applicable license and network redistribution obligations before distributing combined binaries or weights. See [build recipe](evaluators/nnue-a/README.md). No license is assigned to other CELab original source.
+
+## Optional TKE research foundation
+
+Native CUDA 12.9.1 and CUTLASS 4.2.1 (C++ headers, BSD-3-Clause) are external opt-in research dependencies; no CUDA/CUTLASS source, library or binary is vendored. Pinned ChessformerLens (MIT, exact pinned LICENSE reviewed; separate third-party notices), PyTorch, NumPy, python-chess and BT4 weights remain external and local-only. BT4 redistribution rights are not established. See [TKE provenance and licensing](research/tke/README.md#external-provenance-and-licensing) for pins, source references, and source-only review and remaining distribution restrictions. No license is assigned to CELab original code; no grant to redistribute model weights, corpora, derived tensors or combined binaries is asserted.

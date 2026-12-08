@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+/build/
+/work/
+/local/
+/evidence/
+*.bin
+*.zip
+*.pb.gz
+*.pt
+*.pth
+*.safetensors
+*.ptx
+*.sass
+/experiments/qualification/prior/
+/tools/historical-export/positions.json
