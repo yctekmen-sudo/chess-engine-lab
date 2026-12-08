@@ -2,7 +2,7 @@
 
 **Research architecture and development roadmap — 2026-12-07 (America/New_York)**
 
-**Current checkpoint:** CG0–CG1.3 accepted; CG1.4 native policy inference next. See section 10 for the latest decisions, budget and coordination with Part16. Earlier proposed stage descriptions are retained as historical context.
+**Current checkpoint:** CG0–CG1.4a accepted as local research; CG1.5a pure-ordering pilot passed. CG1.4b compact vocabulary next, followed by broader ordering qualification and neural-guided selective depth allocation using the same frozen policy. See section 11 for the latest decisions, budget and coordinated experimental roadmap. Earlier stage descriptions are retained as historical context.
 
 Status: approved family name and research roadmap; no production implementation or evaluator replacement accepted. This document records the transition from the IART research program to CG-NNUE. Historical IART experiment IDs are immutable. TKE (Transformer Knowledge Efficiency) remains independent. Repository context inspected at `28ef92c55aa3e56eb29641fc203ab35453206827` on `main`; this is a documentation reference, not the future integration benchmark baseline. Follow [AGENTS.md](../AGENTS.md), [project context](PROJECT_CONTEXT.md), [current status](CURRENT_STATUS.md), [evaluator catalog](evaluators.md), [incremental NNUE](ie4-incremental-nnue.md) and [playing-strength validation](playing-strength.md).
 
@@ -254,3 +254,90 @@ Archive hashes computed from actual uploaded bytes during this handoff. Full ZIP
 | `CG1.3-v1-evidence.zip` | `5bf7b40b9f2f9d12d54d1920ac7108aab9a57f8ba9bd33a1f286f1272e3ac514` |
 
 Kits: `CELab-CG0-v1.zip`, `CELab-CG1.1-v1.zip`, `CELab-CG1.2-v1.zip`, `CELab-CG1.3-v1.zip`. Continuity ZIP includes exact pinned checkpoint bytes for CG1.4, source and curated reports, not the full label caches. Preserve original local archives and WSL work directories; verify all input hashes.
+
+## 11. Native policy qualification and dual-use CG-P roadmap (2026-12-07)
+
+This section supersedes the earlier next-step and budget statements in sections 8 and 10, while preserving their research history. The inspected merged baseline is PR #66, `18304fa70a4a71365f8a171600afa68dcbfd0bab`. CG1.4 and CG1.4a are explicitly accepted local research implementations; CG1.5a passed as a pilot and awaits broader qualification. None of these implementations is merged or approved for production. No new training occurred in CG1.3–CG1.5a.
+
+### 11.1 Accepted native inference and search pilot
+
+CG1.4 qualified all twelve frozen 100K joint-trained checkpoints (two seeds each), scalar/AVX2, native legal move identity mapping, special moves and reversible state. Windows and WSL each covered 43,840 position/configuration comparisons and 1,460,128 legal logits; maximum reference error 4.47e-6 against tolerance 1e-4. Ungated logits were identical across platforms. Occupied-square folding is the primary candidate: the frozen empty contribution is folded into a constant, and occupied-square contributions are gathered on demand. Complete invocation 10.884/13.803 us (Windows/WSL), versus original ungated 25.885/33.371 us. Eager feature-list-difference maintenance was unfavorable at sparse invocation rates; this does not reject all possible incremental update designs.
+
+CG1.4a tested six dense kernels against the accepted K0 AVX2 reference. K5 (packed output tiles, FMA, skip exact zero activations) is accepted for folded ungated inference. Complete invocation 11.072 → 7.674 us on Windows and 13.052 → 10.049 us on WSL against the same-run K0; global trunk 7.608 → 4.425 and 10.005 → 6.735 us respectively. K5 won all 36 paired full-invocation timing blocks for the two ungated seeds across platforms. Maximum frozen-reference error 1.788e-6, all ungated cross-platform logits identical; two contextual cross-platform near-tie reversals within tolerance. K0 remains the historical reference; K4 is the conventional dense-direct control. These are warm native batch-1 timings, without enforced CPU affinity, not engine NPS or equal-time strength. Packed experimental layout duplicates 640 KiB of weights; eventual deployment need not retain both layouts.
+
+CG1.5a repair-v4 integrated the frozen policies into an isolated copy of exact main without LMR, keeping certified NNUE-A, B2, TT, prior PV, tactical slots, PVS and QS. The pilot ranked eligible quiet moves only, after protecting leading existing preferences. Both platforms completed 960 timed searches and 320 warmups, eight models, 12 distinct positions and depths 4/5; deterministic completed-depth score, native legal-move, oracle, mate/draw and cancellation checks passed. Candidate-disabled behavior matched main. At minimum remaining depth 2 (aggregate, averaged over seeds):
+
+| Policy | BT4 top-1 agreement | Node reduction | Windows speedup | WSL speedup | Node reduction excluding r04 depth 5 | Windows/WSL speedup excluding r04 depth 5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Dense direct K4 | 21.38% | 67.47% | 2.55x | 2.39x | 21.75% | 1.130x / 1.052x |
+| Ungated occupied folded K5 | 29.49% | 64.74% | 2.43x | 2.26x | 21.48% | 1.146x / 1.062x |
+| CG8 K5 | 28.36% | 66.80% | 2.38x | 2.24x | 21.98% | 1.076x / 1.006x |
+| CG16 K5 | 28.98% | 65.56% | 2.19x | 2.06x | 22.35% | 1.021x / 0.952x |
+
+The dominant r04 depth-5 search contributes 71.1% of baseline nodes; ungated saves about 82.3% of its nodes. Do not generalize aggregate 2x+ speedups to ordinary chess positions. Ungated threshold 1/2/3 invocation fractions 7.63/1.15/0.11%; corresponding Windows speedups 1.95/2.43/1.89x and WSL 1.59/2.26/1.82x. Regular move-loop first-cutoff fraction rises from 67.97% to 81.18% at threshold 2, but the population of searched nodes changes. Dense direct is competitive at generating cutoffs despite worse BT4 imitation. Retain dense direct and ungated primary; CG8 is a lightweight contextual alternative, CG16 remains available but lower priority. No shuffled-order control, representative deeper workload, Part16 convergence or equal-time strength qualification yet. Do not select a final policy architecture solely from this pilot.
+
+### 11.2 One inference, two uses: cutoff efficiency and search importance
+
+The existing students were jointly distilled from BT4's legal-move policy distribution and WDL, using policy KL + WDL KL + 2x expected-score MSE. The standard Leela policy training target is MCTS search-visit distribution (subject to training-data processing); the student imitates the frozen teacher's predicted distribution, not new MCTS searches. This is learned search importance, not child static evaluation, centipawns, calibrated probability of best move, or alpha-beta cutoff probability. The current student has no alpha/beta, remaining depth or node-type input.
+
+**Architectural decision:** initially use the same frozen CG-P logits for both purposes. Do not require separate networks or separate inference at a node. The search consumes the shared result as context-appropriate heuristic guidance:
+
+- **Cutoff efficiency:** rank moves to establish the required alpha-beta bound cheaply, preserving ordinary move eligibility/depth and correctness. The strongest move need not be the cheapest sufficient cutoff move. Preserve protected TT/PV/tactical preferences until separately controlled experiments justify changes. Pure ordering should preserve completed full-width minimax results; actual selective search may be order-sensitive.
+- **Search importance:** intentionally allocate more computation to promising continuations and less to unpromising alternatives, even if no ordinary alpha-beta cutoff eliminates them. First investigate policy rank, then relative logit gaps and policy concentration, then node-context-dependent reductions/extensions. The goal is useful depth and equal-time playing strength, not merely fewer nodes or greater reported nominal depth. Selective reductions/pruning introduce search-quality risk; preserve tactical safeguards, re-search rules, independent correctness controls and equal-time strength tests. Policy confidence is not automatically calibrated. Logit gaps are relative within a position; full legal probability mass/entropy requires all relevant legal logits, not a softmax over an arbitrarily selected quiet subset. Account for any additional output cost.
+
+Retain one value provider (NNUE-A initially, CG-V separately), one search traversal and one reusable policy representation. Do not infer policy at static-evaluation or QS leaves by default. Prefer lazy inference after cheap existing preferences where the qualified traversal supports it. Cache only within an appropriate node lifetime or explicitly qualified identity; no stale logits across changed position/state. One inference can serve both uses when its scored move set covers both decisions. Additional cutoff-specific training is conditional, not a prerequisite to importance-guided selective search.
+
+### 11.3 Lossless vocabulary and lazy ranking
+
+The research adapter exposes 4288 logits: 4096 from/to square pairs plus 192 extra Q/R/B promotion entries; knight promotion uses the square pair, castling uses king-to-rook identity, black mirrors ranks. BT4's attention policy shares query/key parameters across square pairs; our linear output head independently parameterizes each row. During student training all logits are produced and legal masking defines the loss; native search already computes only requested legal/eligible logits and does not compute softmax for ranking.
+
+CG1.4b (next proposed experiment) removes permanently impossible rows without retraining. For standard chess the compact union is 1858 entries: 896 orthogonal, 560 diagonal, 336 knight and 66 additional promotion pairs/types; 2430 unused rows x 129 FP32 parameters = 313470 parameters / approximately 1.196 MiB removable. This predicts logical model storage reduction, not a speedup in legal-only arithmetic. Re-export both frozen seeds and retained controls; verify complete mapping, bijection on legal identities, all promotions, both colors, castling, EP, exact legal logits/rankings, deterministic search, and measured mapping/cache/end-to-end cost against accepted full vocabulary. Do not change teacher labels or historical checkpoint bytes. Compact mapping is private to inference, not a public ABI change.
+
+CG1.6 should investigate lazy inference, fuse maximum selection with output computation, and select additional moves only if needed. Do not statically reorder output neurons as though ranks were fixed. Compare full sort, fused maximum, lazy selection and (if warranted) partial top-K. Preserve deterministic ties, protected move slots/ownership and legal move identities; distinguish same-order lazy execution from a changed ordering heuristic. Logit scoring is not free merely because sorting is deferred; measure inference, mapping, ranking and traversal separately.
+
+### 11.4 Experimental sequence and advancement gates
+
+The proposed sequence is CG1.4b → CG1.5a.1 → CG1.5b → CG1.6 → CG1.7 → CG1.8 onward. Reassess each stage on evidence; avoid spending the full budget perfecting cutoff ordering before testing the larger selective-depth opportunity. No new training required for the initial two phases. All experiments remain isolated, opt-in and default off.
+
+| Phase / experiment | Scope and decision gate |
+|---|---|
+| I — CG1.4b | Lossless compact policy vocabulary; exact legal parity and measured memory/cost. |
+| I — CG1.5a.1 | Broader independent position/depth sample, deterministic shuffled eligible-quiet control, exact main and disabled arm, dense direct, ungated, CG8, both seeds. Report aggregate and position-weighted results, depth strata, tails and leave-one-out sensitivity; verify real learned ordering utility. |
+| I — CG1.5b | Repeat on the exact qualified Part16 stack with LMR; compare heuristic-only and neural ordering with unchanged selective policy, measure tree/score/re-search and equal-time effects. Reverify actual candidate SHA and evidence; do not assume local Part16 work is merged. |
+| I — CG1.6a | Lazy invocation after existing inexpensive hints fail, remaining-depth and expected benefit controls; measure saved inference calls and net time. |
+| I — CG1.6b | Fused maximum selection during legal logit computation; compare first-choice and whole-search effects. |
+| I — CG1.6c | Lazy remaining-move ranking vs full sort; prove equivalent order for the same logits/ties where intended. |
+| I — CG1.7 | History/B2 and neural preference: replacement vs complementary use; retain inexpensive conventional controls. |
+| II — CG1.8a/b | Neural-rank adjustment of accepted LMR, compare against conventional rank-based LMR and ordering-only control. Start conservative, with re-search; measure equal-time accuracy/strength. |
+| II — CG1.9a/b/c | Relative logit gaps, policy concentration, and expected PV/CUT/ALL context respectively; verify calibration/robustness and cost of any additional logits. |
+| II — CG1.10a/b | Selective extensions, then stronger reductions or selective pruning only after prior evidence and explicit scope approval. Preserve mate/draw and tactical safeguards. |
+| II — CG1.11 | Combined neural policy optimization and paired equal-time playing-strength qualification on independent openings/tactical tests; report uncertainty, misses, depth distribution, invocation and elapsed costs. |
+| III — CP0–CP3 (conditional) | Cutoff-specific training only if current logits/history insufficient: analyze actual outcomes/costs, collect controlled alternative-move labels, train new head on frozen trunk, compare with existing policy and cheap heuristics. |
+| III — Other conditional improvements | Quantization if inference limits demonstrated search benefit; shared output parameters or reduced trunk if justified; additional distillation or joint specialization if existing learned knowledge insufficient. |
+| IV — CG2–CG6 (CG-V) | Strong modern NNUE and contextual feature controls; Stockfish/BT4/mixed value targets; native incremental and quantized evaluation; compare to NNUE-A, then integrate and qualify independently and jointly when justified. |
+
+For Phase I pure ordering, exact full-width controls, score/decision/PV legality and deterministic behavior remain required, with ties handled under the existing contract. The primary performance metric is elapsed time including inference and ordering. For Phase II, selectively altered trees can change scores and decisions; require equivalent optimized/reference paths to agree under their defined contract, use independent oracle and tactical controls, and judge policy changes by equal-time playing strength. Distinguish depth achieved from depth distribution, re-search rates and missed tactical lines. Do not silently weaken baseline correctness, cancellation, TT or repetition semantics.
+
+Conditional CP training scope: current logits may be used as a cutoff heuristic but are not calibrated cutoff probabilities. If needed, condition a specialized policy on search window, remaining depth and search context; learn cutoff likelihood and expected computational cost. A candidate priority is P(cutoff)/E(search cost), not a proven universal optimal rule. Ordinary alpha-beta observations are censored after the first cutoff, so collect controlled alternative-move labels to avoid learning only the existing order. Start with a frozen representation and lightweight head, compare against history and existing BT4 policy; only fine-tune the trunk or add joint specialized heads if warranted. Proposed initial fail-fast budget approximately 2 hours, with data-generation cost measured before scaling. This is not an approved new training allocation.
+
+### 11.5 Coordination, evidence and budget
+
+Part16 retains ownership of conventional selective search and history. CG-P owns inference and neural guidance, CG-V owns value quality/efficiency. Converge on one traversal and coordinate exact stack identities, not competing engines. TKE remains independent with separate compute, work directories, evidence and acceptance. Preserve existing certified NNUE-A, native/WASM/public ABI contracts and MAT default until a separately approved integration. No hosted CI. Every future integration requires a direct matched comparison against exact pre-integration main as well as the applicable qualified research stack; local Windows/WSL and required Full CI and publication gates are unchanged. Use bounded isolated ZIP kits, keep original evidence, preserve cumulative ledgers and verify fingerprints on resume. Prefer local artifact reuse rather than downloading or rebuilding qualified environments. No commit, push, PR, merge or production Full CI without specific authorization.
+
+| Completed local experiment | Actual cumulative runner seconds |
+|---|---:|
+| CG1.4 (including repairs) | 127.941 |
+| CG1.4a | 184.974 |
+| CG1.5a (including repairs) | 317.874 |
+
+Additional recorded time since CG1.3: 630.789 s (~10m31s). Original 12.5-hour allocation: approximately 8h47m remaining, subject to earlier ledger rounding. No automatic expenditure or new experiment started by this documentation update. Initial proposed compaction and expanded search pilot budgets should be set before execution.
+
+Final evidence ZIP names and SHA-256 calculated from the uploaded bytes for this amendment (UTC filenames; local experiment date 2026-12-07). Prior reviewed numerical results are summarized here, not a new end-to-end execution. Keep original kits, repair variants, partial evidence, frozen weights and label caches local; no model/data redistribution.
+
+| Archive | SHA-256 |
+|---|---|
+| `CELab-CG1.4-v1-repair-v3-20261208T001721115791Z-evidence.zip` | `a753aa4fafa740f40098bc80f8304cc7f16448122f5fdde74e8e58fd63323152` |
+| `CELab-CG1.4a-v1-20261208T004014098591Z-evidence.zip` | `27af1f20f54069446f2764f1d6fd09d7332dc2de8c72714d0a1f3f08985bf5ea` |
+| `CELab-CG1.5a-v1-repair-v4-20261208T011717202640Z-evidence.zip` | `3b16e29a1d3475046b12632c7c5ad4b37f51314c9513a6286be3f768c69368fb` |
+
+**Next:** CG1.4b vocabulary compaction, then CG1.5a.1 broader cutoff utility. CG1.5a pilot is successful; final architectural selection and production acceptance remain open.
