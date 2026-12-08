@@ -1,0 +1,46 @@
+{
+  "accumulator": "FP16",
+  "alternative": "qkvall",
+  "architecture": {
+    "ffn": 1536,
+    "head_dim": 32,
+    "heads": 32,
+    "layers": 15,
+    "tokens": 64,
+    "width": 1024
+  },
+  "attention_reduction": "FP32",
+  "av": "E4M3",
+  "baseline": "all",
+  "deferred_activation_rounding": true,
+  "deferred_normalization_rounding": true,
+  "dynamic_scaling": false,
+  "ffn_contraction_e5m2": [
+    9,
+    10,
+    11
+  ],
+  "gab_e5m2": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "matrix_operands": "E4M3",
+  "preferred": "qkall",
+  "qk": "FP16",
+  "segmented_accumulation": false,
+  "standalone_conversion": false,
+  "v": "E4M3"
+}

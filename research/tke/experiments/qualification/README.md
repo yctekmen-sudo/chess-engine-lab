@@ -1,0 +1,21 @@
+# TKE-0a.2e.2I — independent numerical policy qualification
+
+Final bounded holdout experiment, not a training or optimization exercise. All three H2 executables are reused byte-for-byte; no new compilation. No repository edits or production CI. Original CUDA/CUTLASS, qualified Python/teacher, cached BT4 checkpoint, and private model export remain read-only. No standalone conversion passes, dynamic scaling, segmented accumulation, or changes to matrix precision.
+
+## Holdout
+Seed 20261208. Pinned `ordinary_positions.txt` from the existing adapter, with 256 original root trajectories and all their intermediate FEN states excluded. The selector parses source FENs and must recover all historic roots. Draw 1024 legal eight-ply continuations from unused roots (one per root per round, revisiting roots only as necessary); both endpoint positions must be unique and disjoint from historic states. Each pair stays together. Root IDs are retained for clustered inference; source game IDs are unavailable, so this is a root/position-disjoint holdout from the same collection, not a guaranteed game-disjoint or human-game-independent dataset. Random legal continuations are not representative of actual engine search or play. Use piece-count bands, move type, check, frame, and side for subgroup summaries. No teacher-dependent filtering. Source parsing and corpus generation are hard runtime gates. Existing adapter encodes full histories. The original PyTorch FP32 BT4 teacher runs on all 2048 positions, with exact replay and first-32-position trace capture parity. No PyTorch in timed native inference.
+
+## Measurements
+Five modes: FP32 SIMT reference, All16 original, Rebuild16 (exact original prediction control), QKAll16, QKVAll16. Four shards of 512 preserve existing executable input contract. Each mode sees all 2048 positions at B1/B8 and the same 256-position subset at B32/B64. Five timing samples per mode/shard/batch, four forwards each, rotated/reversed mode ordering across shard/batch groups (not per-forward interleaving). 80 native configurations, 23040 evaluations before replay, 400 timing observations. Compare all modes against new original teacher logits; require exact native replay, FP32 parity thresholds inherited from H2, exact All16/Rebuild16 raw outputs, first-shard B8 76 baseline traces and unchanged embedding, first-layer GAB invariance, 30 layer/mode pairs of typed QKV rounding plus 3840 independent sampled attention checks. Record actual allocation deltas and raw predictions/timing CSVs; report pooled metrics, per-shard timing ratios, subgroup metrics, cross-batch discrepancies and ten largest value outliers. Quality targets advisory, not hard gates.
+
+## Execution
+Requires completed `~/celab-tke0a2e2h2-v1`, the private export `~/celab-tke0a2b-v1/local`, qualified CUDA-0 and original teacher environment. Separate workspace `~/celab-tke0a2e2i-v1`, at least 10 GiB free. Verify no competing GPU workload Windows/WSL, then:
+
+```powershell
+Expand-Archive -LiteralPath "$env:USERPROFILE\Downloads\CELab-TKE-0a2e2i-v1.zip" -DestinationPath "$env:USERPROFILE\Downloads" -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\TKE-0a2e2i-v1\run-wsl.ps1" -GpuIdleConfirmed
+```
+
+Upload `TKE0a2e2i-v1-evidence.zip`, or `TKE0a2e2i-v1-partial-evidence.zip` if stopped. Same command resumes verified teacher shards and native checkpoints. Independent cumulative 600 s preparation and execution ceilings; teacher creation and validation count against execution. This kit supports resume only, not explicit rebenchmark. No cap increases or reset. Private weights linked read-only into each shard, hashes revalidated each invocation. Private activation tensors and model weights not packed. Failed stages report partial evidence when the supervisor reaches its pack step. Pre-supervisor shell failures require terminal output.
+
+Offline tests: `python selftest.py /path/to/TKE0a2e2h2-v1-evidence.zip`. Historical metrics, command routing, source/root identity, and instruction checks only; qualified chess adapter, pinned source, new corpus and GPU execution must be verified locally. No claims of new inference results or independent source-game disjointness.

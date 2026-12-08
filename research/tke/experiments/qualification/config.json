@@ -1,0 +1,12 @@
+{
+  "baseline_main": "28ef92c55aa3e56eb29641fc203ab35453206827",
+  "compile_cap_seconds": 600,
+  "cutlass_commit": "f3fde58372d33e9a5650ba7b80fc48b3b49d40c8",
+  "id": "TKE-0a2e2i-v1",
+  "observed_main": "c095457da9966578c10031c73cf85a134aa5e325",
+  "prior": {
+    "cuda0-evidence.zip": "8d0e1fbfc5bafc39e869e81ba488bb39044c5fbdec839b453172de18406216be"
+  },
+  "run_cap_seconds": 600,
+  "teacher_sha256": "66e6c1b5308c34230801dc171df580d7a66ec916dc2211246a485ef8e545c67e"
+}
