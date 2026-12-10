@@ -37,6 +37,10 @@ NativeMoveBatchOwner prepare_native_move_batch(const ChessCore &, const Position
 // S1.7a isolated native quiescence generator; use only on certified claim-free leaves.
 NativeMoveBatchOwner prepare_native_qsearch_batch(const ChessCore &, const Position &, bool in_check, bool include_quiet_promotions);
 std::size_t native_move_batch_size(const NativeMoveBatch &) noexcept;
+// S4.1c.5a.1: synchronous identity membership, with one batch certificate check.
+// This does not authorize execution of the hint; the caller supplies a full legal batch.
+bool native_batch_contains(const ChessCore &, const Position &,
+                           const NativeMoveBatch &, std::uint16_t identity);
 std::string encode_native_batch_member(const ChessCore &, const Position &,
                                        const NativeMoveBatch &, std::size_t ordinal);
 // Stack-only binding for synchronous batch construction. The caller must not

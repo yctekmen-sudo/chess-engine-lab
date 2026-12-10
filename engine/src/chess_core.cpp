@@ -585,6 +585,16 @@ NativeMoveBatchOwner prepare_native_move_batch(const ChessCore& core,
 std::size_t native_move_batch_size(const NativeMoveBatch& batch) noexcept {
     return batch.size;
 }
+bool native_batch_contains(const ChessCore& core, const Position& position,
+                           const NativeMoveBatch& batch, std::uint16_t identity) {
+    (void)cast<Core>(core);
+    const auto& p = cast<Pos>(position);
+    if (batch.invalidated || batch.owner != p.identity || batch.top != p.top ||
+        batch.size > batch.identities.size()) invalid();
+    for (std::size_t i = 0; i < batch.size; ++i)
+        if (batch.identities[i] == identity) return true;
+    return false;
+}
 bool native_try_skip_claim_probe(const ChessCore& core, Position& position,
                                 const NativeMoveBatch* batch, std::size_t ordinal,
                                 const Move* eager) {

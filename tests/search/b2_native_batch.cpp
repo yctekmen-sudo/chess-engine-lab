@@ -26,10 +26,29 @@ int main() try {
     const auto key = c->position_key(*p);
     auto batch = detail::prepare_native_move_batch(*c, *p);
     const auto n = detail::native_move_batch_size(*batch);
+    require(!detail::native_batch_contains(*c, *p, *batch, 0),
+            "no-move identity unexpectedly legal");
+    auto other = c->load_fen(fen);
+    auto reject_membership = [&](const Position& position) {
+      bool rejected = false;
+      try { (void)detail::native_batch_contains(*c, position, *batch, 0); }
+      catch (const std::invalid_argument&) { rejected = true; }
+      require(rejected, "invalid membership certificate accepted");
+    };
+    reject_membership(*other);
     for (std::size_t i = 0; i < n; ++i) {
+      {
+        const detail::NativeBatchEncoder encoder(*c, *p, *batch);
+        const auto identity = encoder.identity(i);
+        require(detail::native_batch_contains(*c, *p, *batch, identity),
+                "legal native identity missing from retained batch");
+        require(detail::native_has_legal_move_identity(*c, *p, identity),
+                "independent generator disagrees on native identity");
+      }
       const auto text = detail::encode_native_batch_member(*c, *p, *batch, i);
       auto public_move = c->decode_move(*p, text);
       auto public_token = c->make_move(*p, *public_move);
+      reject_membership(*p);
       const auto expected_fen = c->export_fen(*p);
       const auto expected_key = c->position_key(*p);
       c->undo_move(*p, *public_token);
@@ -52,6 +71,7 @@ int main() try {
     } catch (const std::invalid_argument&) { rejected = true; }
     require(rejected, "out-of-range native batch member accepted");
     detail::invalidate_native_move_batch(*batch);
+    reject_membership(*p);
     rejected = false;
     try {
       detail::NativeUndoFrame frame;
