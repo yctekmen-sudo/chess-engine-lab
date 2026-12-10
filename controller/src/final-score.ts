@@ -8,7 +8,7 @@ export function parseFinalSearch(line:string,bestmove:string,maxDepth=64,expecte
   if(!match)throw Error('malformed final-score envelope');
   const version=match[1],search=Number(match[2]),depth=Number(match[3]),kind=match[6]!,value=Number(match[7]);
   if(!Number.isSafeInteger(search)||(expectedSearch!==undefined&&search!==expectedSearch)||!Number.isSafeInteger(depth)||depth>maxDepth||match[5]!==bestmove||!Number.isFinite(value))throw Error('invalid final-score search/depth/move/value');
-  if(kind!=='finite'&&(!/^[1-9]\d*$/.test(match[7]!)||!Number.isSafeInteger(value)||value>depth))throw Error('invalid final mate distance');
+  if(kind!=='finite'&&(!/^[1-9]\d*$/.test(match[7]!)||!Number.isSafeInteger(value)||value>(version==='2'?1000000:depth)))throw Error('invalid final mate distance');
   if(version==='2'&&kind==='finite'&&(!/^-?(?:0|[1-9]\d*)$/.test(match[7]!)||!Number.isSafeInteger(value)||Math.abs(value)>1000000))throw Error('invalid final centipawns');
   return {contract:version==='2'?'chesslab-final-score-v2':'chesslab-final-score-v1',search,depth,status:match[4] as 'completed'|'cancelled',score:kind==='finite'?{kind,value}:{kind:kind as 'white_mate'|'black_mate',distance:value}};
 }
