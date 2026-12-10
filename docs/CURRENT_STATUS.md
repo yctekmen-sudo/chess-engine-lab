@@ -1405,3 +1405,16 @@ Accepted research baseline: PR #59 `c9975d4b0c9e94ddc343914a66e953ec2cc1d071`. E
 - Regression covers the recorded depth-7 envelopes with white mate 11 plies and black mate 8 plies, plus malformed and out-of-range distances.
 - Reviewed local WSL evidence: `CELab-mate-distance-repair-evidence-20261210T000233Z-8a29a393.zip`, SHA-256 `39f4378a146ee566fcadd01f487bb80a348d2ad50060ddf6b3e36ba8f44e8483` (17 verified manifest entries). Baseline regression failed as expected; repaired regression, typecheck, lint, 110 controller tests and six tournament tests passed.
 - No engine/evaluator policy changes. S4.2 remains a separate experimental stack. Full CI and publication require their own recorded results; this entry does not claim those results.
+
+### S4.2 production search integration (2026-12-10)
+
+Accepted dynamic LMR, B2 ordering, single quiet-history promotion and quarter-strength malus; see [production search policy](s42-production-search.md). Exact pre-integration main PR70 `4b8eb281ac8f9e552814ea0a30908a4eca522a9e`. Final Standard evidence `CELab-S42-final-standard-evidence-20261210T060543Z-f9bdc2d9.zip`, SHA-256 `dd276938d470204eb5c6fb1d4f44a255d1c2d830743e7ada1b77a29f3833c2ee` (20,105 manifest hashes checked). Fixed-depth totals (sum of per-case median engine times):
+
+| Platform | Arm | Cases | Nodes | Seconds | Evaluator calls |
+|---|---|---:|---:|---:|---:|
+| windows | main | 340 | 199561325 | 137.668 | 161295052 |
+| windows | integrated | 340 | 58928978 | 36.861 | 47007814 |
+| wsl | main | 340 | 199561325 | 118.792 | 161295052 |
+| wsl | integrated | 340 | 58928978 | 31.777 | 47007814 |
+
+Previously accepted COMP1, WASM and paired self-play qualifications remain historical evidence. Six known fixed-depth mate-discovery regressions remain accepted; no S5 or neural research changes. Full CI and publication are separate gates.

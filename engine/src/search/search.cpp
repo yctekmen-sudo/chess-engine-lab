@@ -68,6 +68,34 @@ int t13a_mode() noexcept {
   }();
   return mode;
 }
+// S3.1 experimental process-start control; candidate defaults on.
+bool s31_lmr_enabled() noexcept {
+  static const bool enabled=[]() noexcept {
+    const char *v=std::getenv("CELAB_S31_LMR");
+    return !(v && v[0]=='0' && v[1]=='\0');
+  }();
+  return enabled;
+}
+constexpr bool s31_diagnostics = false;
+// S3.2B: remaining parent depth and one-based move index.
+constexpr int s32_reduction(int depth, std::size_t index) noexcept {
+  if (depth < 3 || index < 4) return 0;
+  if ((depth >= 13 && index >= 8) || (depth >= 9 && index >= 16)) return 3;
+  if (depth >= 9 || (depth >= 6 && index >= 8)) return 2;
+  return 1;
+}
+static_assert(s32_reduction(2,100)==0 && s32_reduction(13,3)==0);
+static_assert(s32_reduction(3,4)==1 && s32_reduction(5,16)==1);
+static_assert(s32_reduction(6,7)==1 && s32_reduction(6,8)==2);
+static_assert(s32_reduction(8,16)==2 && s32_reduction(9,4)==2);
+static_assert(s32_reduction(9,16)==3 && s32_reduction(13,8)==3);
+bool s32_enabled() noexcept {
+  static const bool enabled=[]() noexcept {
+    const char *v=std::getenv("CELAB_S32_DYNAMIC");
+    return !(v && v[0]=='0' && v[1]=='\0');
+  }();
+  return enabled;
+}
 struct T13aCounts {
   std::uint64_t lazy_prepared=0, lazy_expanded=0, early_probes=0,
       early_exact_returns=0, early_bound_returns=0, early_nonreturns=0,
@@ -90,6 +118,72 @@ struct OrderedMove {
 };
 static_assert(sizeof(OrderedMove) <= 24, "B4.1 search move records must remain compact");
 
+// S4.1a: private per-iterative-search history, no UCI strings or global sorting.
+struct S41History {
+  std::array<std::uint16_t,8192> scores{};
+  // Rewards can raise this bound; penalties deliberately never lower it.
+  // A stale upper bound may cost a scan but cannot hide a better move.
+  std::array<std::uint16_t,2> upper_bounds{};
+  unsigned upper_bound(bool white) const noexcept { return upper_bounds[white?0U:1U]; }
+  static constexpr unsigned key(bool white,unsigned from,unsigned to) noexcept {
+    return (white?0U:4096U)+64U*from+to;
+  }
+  unsigned score(bool white,unsigned from,unsigned to) const noexcept {
+    return scores[key(white,from,to)];
+  }
+  void reward(bool white,unsigned from,unsigned to,int depth) noexcept {
+    auto &v=scores[key(white,from,to)];
+    const auto d=static_cast<unsigned>(std::min(64,std::max(1,depth)));
+    v=static_cast<std::uint16_t>(std::min(65535U,unsigned(v)+d*d));
+    auto &bound=upper_bounds[white?0U:1U];
+    bound=std::max(bound,v);
+  }
+  bool penalize(bool white,unsigned from,unsigned to,unsigned bonus) noexcept {
+    auto &v=scores[key(white,from,to)];
+    if(!v)return false;
+    v=static_cast<std::uint16_t>(unsigned(v)>bonus?unsigned(v)-bonus:0U);
+    return true;
+  }
+};
+static_assert(sizeof(S41History)==16388);
+
+inline bool s41_quiet(const OrderedMove &m) noexcept {
+  return m.text.native() && !m.capture && !m.legal_ep && !m.claim_threefold && !m.claim_fifty &&
+    m.text.native_move().kind()!=detail::NativeBinaryMove::promotion;
+}
+inline std::size_t s41_choose(const S41History &history,bool white,
+                              const std::vector<OrderedMove> &moves) noexcept {
+  const auto bound=history.upper_bound(white);
+  if(bound==0)return moves.size();
+  unsigned highest=0;std::size_t chosen=moves.size();
+  for(std::size_t j=0;j<moves.size();++j) {
+    const auto &m=moves[j];
+    if(!s41_quiet(m))continue;
+    const auto h=history.score(white,m.text.from(),m.text.to());
+    if(h>highest){highest=h;chosen=j;if(h==bound)break;}
+  }
+  return chosen;
+}
+
+
+
+// S4.2b: only the already-searched prefix of the final ordered move list.
+// Called only on the existing improving, real quiet cutoff reward path.
+inline void s42b_penalize_prior(S41History &history,bool white,
+                                const std::vector<OrderedMove> &moves,
+                                std::size_t cutoff,int depth,
+                                std::uint64_t *attempts=nullptr,
+                                std::uint64_t *changes=nullptr) noexcept {
+  const auto d=static_cast<unsigned>(std::min(64,std::max(1,depth)));
+  const auto bonus=std::max(1U,(d*d)/4U);
+  for(std::size_t j=0;j<cutoff;++j) {
+    const auto &m=moves[j];
+    if(!s41_quiet(m))continue;
+    const bool changed=history.penalize(white,m.text.from(),m.text.to(),bonus);
+    if(attempts)++*attempts;
+    if(changes && changed)++*changes;
+  }
+}
 
 // Accepted S1.7a generator: lazy tactical generation including quiet promotions.
 constexpr unsigned s17a_mode() noexcept { return 3U; }
@@ -779,59 +873,58 @@ void batch_ordered_moves_into(
   const auto count = detail::native_move_batch_size(batch);
   if (token && count) detail::tt_poll(*token);
   result.reserve(count);
+  H2C11Candidates candidates = h2c11 ? *h2c11 : H2C11Candidates{};
   if (count) {
     if (token) detail::tt_poll(*token);
     const detail::NativeBatchEncoder encoder(c, p, batch);
+    const auto squares=snapshot.squares();
     for (std::size_t i=0; i<count; ++i) {
       if (i && token) detail::tt_poll(*token);
       // Identity only: no UCI encoding, sorting-key creation, or record permutation.
       OrderedMove m{detail::SearchMoveIdentity::from_native(encoder.identity(i)), {}};
       m.native_ordinal = static_cast<std::uint16_t>(i);
-      result.push_back(std::move(m));
-    }
-  }
-  const auto squares=snapshot.squares();
-  for (std::size_t h2c11_i=0;h2c11_i<result.size();++h2c11_i) {
-    auto &m=result[h2c11_i];
-    const auto id=m.text.native_move();
-    const unsigned from=id.from(), to=id.uci_to();
-    const auto piece=squares[from];
-    m.pawn_move=piece==PieceCode::white_pawn || piece==PieceCode::black_pawn;
-    m.legal_ep=m.pawn_move && (from%8 != to%8) &&
-        squares[to]==PieceCode::empty &&
-        snapshot.en_passant_square()==std::optional<std::uint8_t>(static_cast<std::uint8_t>(to));
-    m.capture=squares[to]!=PieceCode::empty || m.legal_ep;
-    // Reuse the existing generation/fact-annotation pass; no tactical scan.
-    if (h2c11) {
-      if (h2c11_i >= H2C11Candidates::missing)
-        throw std::logic_error("H2-C1.1 native list exceeds index capacity");
-      const auto index=static_cast<std::uint16_t>(h2c11_i);
-      if (m.text.native_move().kind()==detail::NativeBinaryMove::promotion &&
-          h2c11->first_promotion==H2C11Candidates::missing)
-        h2c11->first_promotion=index;
-      if (m.capture) {
+      const auto id=m.text.native_move();
+      const unsigned from=id.from(), to=id.uci_to();
+      const auto piece=squares[from];
+      m.pawn_move=piece==PieceCode::white_pawn || piece==PieceCode::black_pawn;
+      m.legal_ep=m.pawn_move && (from%8 != to%8) &&
+          squares[to]==PieceCode::empty &&
+          snapshot.en_passant_square()==std::optional<std::uint8_t>(static_cast<std::uint8_t>(to));
+      m.capture=squares[to]!=PieceCode::empty || m.legal_ep;
+      // Record H2 preference in the same pass as move construction.
+      if (h2c11) {
+        if (i >= H2C11Candidates::missing)
+          throw std::logic_error("H2-C1.1 native list exceeds index capacity");
+        const auto index=static_cast<std::uint16_t>(i);
+        if (m.text.native_move().kind()==detail::NativeBinaryMove::promotion &&
+            candidates.first_promotion==H2C11Candidates::missing)
+          candidates.first_promotion=index;
+        if (m.capture) {
 #if CELAB_H2C11_POLICY == 1
-        // First capture: no material scoring and no second list pass.
-        if (h2c11->chosen_capture==H2C11Candidates::missing)
-          h2c11->chosen_capture=index;
+          // First capture: no material scoring and no second list pass.
+          if (candidates.chosen_capture==H2C11Candidates::missing)
+            candidates.chosen_capture=index;
 #elif CELAB_H2C11_POLICY == 2 || CELAB_H2C11_POLICY == 3
-        const auto victim=m.legal_ep ? PieceCode::white_pawn : squares[to];
-        const int captured=h2c11_piece_value(victim);
+          const auto victim=m.legal_ep ? PieceCode::white_pawn : squares[to];
+          const int captured=h2c11_piece_value(victim);
 #if CELAB_H2C11_POLICY == 2
-        const int priority=captured; // Most valuable victim.
+          const int priority=captured; // Most valuable victim.
 #else
-        const int priority=captured-h2c11_piece_value(piece); // Victim - attacker.
+          const int priority=captured-h2c11_piece_value(piece); // Victim - attacker.
 #endif
-        if (priority>h2c11->best_capture_score) {
-          h2c11->best_capture_score=priority;
-          h2c11->chosen_capture=index;
-        }
+          if (priority>candidates.best_capture_score) {
+            candidates.best_capture_score=priority;
+            candidates.chosen_capture=index;
+          }
 #else
 #error "Unsupported H2-C1.1 policy"
 #endif
+        }
       }
+      result.push_back(std::move(m));
     }
   }
+  if (h2c11) *h2c11 = candidates;
   // Native generator output is canonical by original ordinal. The vendored
   // library's legal generator already certifies uniqueness; no UCI text exists.
 }
@@ -1352,6 +1445,26 @@ struct Traversal {
   detail::OrderingTree *ordering = nullptr;
   detail::OrderingTree::Index ordering_node = 0;
   int ordering_ply = 0;
+#if defined(CHESS_LAB_ORDERING_B2)
+  bool ordering_maintenance = false;
+#endif
+  // An invalid B2 index cannot acquire a child record. Keep explicit timing
+  // scopes on the original path and retain apply() miss accounting.
+  bool ordering_records() const noexcept {
+#if defined(CHESS_LAB_ORDERING_B2)
+    return ordering && (ordering_node != detail::OrderingTree::invalid || ordering_maintenance);
+#else
+    return ordering != nullptr;
+#endif
+  }
+  bool s31_enabled = false;
+  bool s32_dynamic = false;
+  std::unique_ptr<S41History> s41{};
+  bool s41_trace=false;
+  struct S41Counts {std::uint64_t nodes=0, eligible=0, scans=0, examined=0, positive=0, rotated=0, rewards=0, cutoffs=0, first_cutoffs=0, picked_first_cutoffs=0, penalty_attempts=0, penalty_changes=0;} s41_counts{};
+  std::array<std::uint64_t,4> s32_attempted{}, s32_researched{};
+  std::uint64_t s31_attempted=0, s31_researched=0, s31_accepted=0,
+      s31_check_protected=0, s31_max_ply=0;
   const IEPolicy ie=ie_policy(core,evaluator);
 #ifdef CELAB_IE4_CERTIFIED_SHA
   detail::IE4Session ie4{evaluator,bool(native_chess_core(core)),history.back().pieces};
@@ -1506,7 +1619,7 @@ struct Traversal {
     }
     if (hints) {
       if (ordering) {
-        ordering->prepare(ordering_node,result);
+        if (ordering_records()) ordering->prepare(ordering_node,result);
         ordering->apply(ordering_node,result,[&]{poll();});
       }
       prefer_previous(result);
@@ -1584,7 +1697,11 @@ struct Traversal {
       // Synthetic claim-only lookahead never consumes the flag or descends.
       detail::RestoreDuplicateFlag duplicate_frame(has_duplicate);
 #if defined(CHESS_LAB_ORDERING_B2)
-      detail::OrderingFrame ordering_frame(ordering,ordering_node,ordering_ply,m.text,purpose==PreparationPurpose::search_inner);
+      // Below the retained B2 frontier, the invalid index is absorbing.
+      // The enclosing valid frame restores its index and ply on unwind.
+      std::optional<detail::OrderingFrame> ordering_frame;
+      if (ordering_records())
+        ordering_frame.emplace(ordering,ordering_node,ordering_ply,m.text,purpose==PreparationPurpose::search_inner);
 #else
       detail::OrderingFrame ordering_frame(ordering,ordering_node,ordering_ply,m.text);
 #endif
@@ -1810,6 +1927,9 @@ struct Traversal {
                    std::optional<SearchScore> beta,unsigned qply) {
     poll();
     ++stats.visited_nodes;
+    if constexpr (s31_diagnostics) {
+      if (ply > s31_max_ply) s31_max_ply = ply;
+    }
     ++s11_qnodes;
     if(qply<s11_qhist.size())++s11_qhist[qply];
     if(auto end=terminal(ply,prepared))return std::move(*end);
@@ -2007,6 +2127,7 @@ struct Traversal {
     poll();
     if(depth==0 && s11_quiescence_enabled())
       return s11_quiesce(ply,prepared,alpha,beta,0);
+    const bool s31_exact_request = exact;
     const auto audit_node_start=detail::audit.enabled?detail::audit_clock():0;
     std::uint64_t audit_preprobe_ns=0;
     // Outside the previous-PV prefix all descendants retain M3's canonical
@@ -2018,6 +2139,9 @@ struct Traversal {
               std::equal(path.begin(), path.end(), pv->begin());
     }
     ++stats.visited_nodes;
+    if constexpr (s31_diagnostics) {
+      if (ply > s31_max_ply) s31_max_ply = ply;
+    }
     const bool raw_leaf = prepared.mode == PreparationMode::native_claim_free_leaf;
     assert(!raw_leaf || (depth == 0 && native_chess_core(core)));
     assert(prepared.mode != PreparationMode::native_horizon_batch ||
@@ -2044,7 +2168,7 @@ struct Traversal {
       return &node_tt_hash;
     };
     auto finish = [&](Line line) {
-      if (ordering && depth > 0) ordering->seal(ordering_node);
+      if (ordering_records() && depth > 0) ordering->seal(ordering_node);
       if (cache && !root_play_only && raw_leaf && !cache->numeric()) poll(); // Preserve hint-only skipped store boundary.
       // T1.1d.2 C: depth-zero numeric scores are not written to the TT.
       // Keep existing positive-depth and hint-only storage semantics.
@@ -2087,13 +2211,13 @@ struct Traversal {
             // An early numeric return must account for that hint just as the
             // ordinary TT probe path does. Do not materialize a UCI string.
             const bool legal_preprobe_hint = preprobe->native_hint
-                ? (native_chess_core(core) && detail::native_has_legal_move_identity(
-                       core, position, preprobe->native_hint->native_bits()))
+                ? (native_chess_core(core) && detail::native_batch_contains(
+                       core, position, *prepared.batch, preprobe->native_hint->native_bits()))
                 : (!preprobe->hint.empty() &&
                    detail::native_has_legal_uci_hint(core, position, preprobe->hint));
             if (legal_preprobe_hint)
               ++stats.transposition.hint_hits;
-            if (ordering) ordering->prepare(ordering_node,prepared.legal);
+            if (ordering_records()) ordering->prepare(ordering_node,prepared.legal);
             if (bound_return) {
               ++stats.alpha_beta_cutoffs;
               ++stats.transposition.bound_cutoffs;
@@ -2130,19 +2254,22 @@ struct Traversal {
     auto best = root_play_only || raw_leaf ? std::optional<Line>{} : claim(prepared);
     if (depth > 0 && !defer_order) {
       if (ordering) {
-        ordering->prepare(ordering_node,moves_here);
+        if (ordering_records()) ordering->prepare(ordering_node,moves_here);
         ordering->apply(ordering_node,moves_here,[&]{poll();});
       }
       prefer_previous(moves_here);
     }
     std::optional<detail::SearchMoveIdentity> deferred_hint;
+    // The validated native hint may remain in the same slot after ordering.
+    std::size_t deferred_hint_index = moves_here.size();
+    std::optional<detail::SearchMoveIdentity> s31_tt_hint;
 #if defined(CELAB_H2_POLICY) && CELAB_H2_POLICY >= 1 && CELAB_H2_POLICY <= 4
     bool h2_legal_tt_hint=false;
 #endif
     auto tt_finish=[&](Line line) {
       if (defer_order) {
         ++t13a_counts.order_skipped_returns;
-        if (ordering) ordering->prepare(ordering_node,moves_here);
+        if (ordering_records()) ordering->prepare(ordering_node,moves_here);
       }
       return finish(std::move(line));
     };
@@ -2177,9 +2304,15 @@ struct Traversal {
 #if defined(CELAB_H2_POLICY) && CELAB_H2_POLICY >= 1 && CELAB_H2_POLICY <= 4
             h2_legal_tt_hint=true;
 #endif
-            if (defer_order) deferred_hint=hit.native_hint
-                ? *hit.native_hint : detail::SearchMoveIdentity(hit.hint);
-            else if (depth > 0) std::rotate(moves_here.begin(), found, found + 1);
+            if (s31_enabled) s31_tt_hint=found->text;
+            if (defer_order) {
+              deferred_hint=hit.native_hint
+                  ? *hit.native_hint : detail::SearchMoveIdentity(hit.hint);
+              // Native legal identities are unique; preserve the original
+              // first-match scan for generic/text hints.
+              if (hit.native_hint && found->text.native())
+                deferred_hint_index = static_cast<std::size_t>(found - moves_here.begin());
+            } else if (depth > 0) std::rotate(moves_here.begin(), found, found + 1);
             ++stats.transposition.hint_hits;
           }
         }
@@ -2226,13 +2359,18 @@ struct Traversal {
     if (defer_order) {
       moves(prepared,false);
       if (ordering) {
-        ordering->prepare(ordering_node,moves_here);
+        if (ordering_records()) ordering->prepare(ordering_node,moves_here);
         ordering->apply(ordering_node,moves_here,[&]{poll();});
       }
       prefer_previous(moves_here);
       if (deferred_hint) {
-        auto found=std::find_if(moves_here.begin(),moves_here.end(),
-            [&](const auto &m) { return m.text == *deferred_hint; });
+        // B2 and previous-PV rotations may have moved the hint. Reuse
+        // its validated slot only when the native identity still matches.
+        auto found = deferred_hint_index < moves_here.size() &&
+                     moves_here[deferred_hint_index].text == *deferred_hint
+            ? moves_here.begin() + deferred_hint_index
+            : std::find_if(moves_here.begin(), moves_here.end(),
+                [&](const auto &m) { return m.text == *deferred_hint; });
         if (found!=moves_here.end())
           std::rotate(moves_here.begin(),found,found+1);
       }
@@ -2266,6 +2404,11 @@ struct Traversal {
       ++stats.alpha_beta_cutoffs;
       return finish(*best);
     }
+    // Match the selective-search scope, excluding exact requests and claim-sensitive nodes.
+    const bool s41_node = s41 && ply>0 && !root_play_only && !s31_exact_request &&
+      !has_duplicate && s->halfmove_clock()<90 && (!best || best->action.kind==DecisionKind::play);
+    bool s41_picked=false;
+    if(s41_trace) {++s41_counts.nodes;if(s41_node)++s41_counts.eligible;}
 #if defined(CELAB_H2_POLICY) && CELAB_H2_POLICY >= 1 && CELAB_H2_POLICY <= 4
     // The new heuristic runs only AFTER B2/previous-PV/TT ordering. Treat an
     // eligible B2/PV node as hinted even if the heuristic could potentially
@@ -2278,6 +2421,7 @@ struct Traversal {
        std::equal(path.begin(),path.end(),previous->best.principal_variation.begin())));
     const bool h2_existing_hint = h2_legal_tt_hint || h2_prev_pv ||
       (ordering && ordering->can_reorder(ordering_node));
+    bool s41_h2_preferred=false;
     if (h2_active_depth && !h2_existing_hint && moves_here.size()>1 &&
         moves_here.front().text.native()) {
       std::size_t candidate=moves_here.size();
@@ -2303,15 +2447,38 @@ struct Traversal {
         candidate=index;
       }
 #endif
+      // H2 at index zero is still a preference, not an invitation to reorder.
+      s41_h2_preferred=candidate<moves_here.size();
       // Rotate a single candidate to the first slot. All other moves retain
       // native relative ordering; unlike a swap, only the selected move moves.
       if (candidate>0 && candidate<moves_here.size())
         std::rotate(moves_here.begin(),moves_here.begin()+candidate,
                     moves_here.begin()+candidate+1);
     }
+    // Preserve even a conservative B2/PV eligibility gate, and H2's chosen move.
+    // At deeper nodes also preserve an existing tactical first move.
+    if(s41_node && !h2_existing_hint && !s41_h2_preferred && moves_here.size()>1 &&
+       s41_quiet(moves_here.front())) {
+      if(s41_trace){++s41_counts.scans;s41_counts.examined+=moves_here.size();}
+      const auto chosen=s41_choose(*s41,white,moves_here);
+      if(chosen<moves_here.size()) {
+        s41_picked=true;
+        if(s41_trace) {++s41_counts.positive;if(chosen)++s41_counts.rotated;}
+        if(chosen)std::rotate(moves_here.begin(),moves_here.begin()+chosen,moves_here.begin()+chosen+1);
+      }
+    }
 #endif
     const bool pvs = depth > 1 && options.alpha_beta_enabled &&
                      native_chess_core(core);
+    // Only iterative single-PV native searches enable this experiment.
+    // Never reduce an exact/PV request, root, evasion, or claim-sensitive node.
+    const bool s31_node = s31_enabled && pvs && depth >= 3 && ply > 0 &&
+        !root_play_only && !s31_exact_request && !has_duplicate &&
+        s->halfmove_clock() < 90 && !core.in_check(position);
+    const auto *s31_previous_pv = s31_node && previous &&
+        path.size() < previous->best.principal_variation.size() &&
+        std::equal(path.begin(),path.end(),previous->best.principal_variation.begin())
+        ? &previous->best.principal_variation : nullptr;
     for (std::size_t i = 0; i < moves_here.size(); ++i) {
       auto &m = moves_here[i];
       poll();
@@ -2321,9 +2488,56 @@ struct Traversal {
       const bool scout = pvs && i != 0 && m.text.native() && best &&
           best->action.kind == DecisionKind::play &&
           s21_scout_window(white, best->score, child_alpha, child_beta);
+      // A one-ply reduction is allowed only with an existing narrow window,
+      // including a newly created PVS scout. Both score edges must be finite.
+      const bool s31_eligible = s31_node && i >= 3 && m.text.native() &&
+          !m.capture && !m.legal_ep && !m.claim_threefold && !m.claim_fifty &&
+          m.text.native_move().kind()!=detail::NativeBinaryMove::promotion &&
+          (!s31_tt_hint || m.text!=*s31_tt_hint) &&
+          (!s31_previous_pv || !(m.text==(*s31_previous_pv)[path.size()])) &&
+          best && best->action.kind==DecisionKind::play &&
+          best->score.kind()==SearchScore::Kind::finite &&
+          child_alpha && child_beta &&
+          child_alpha->kind()==SearchScore::Kind::finite &&
+          child_beta->kind()==SearchScore::Kind::finite &&
+          static_cast<std::int64_t>(child_beta->value())-child_alpha->value()==1;
+      bool s31_reduced = false;
+      // All S3.1 protections remain; the schedule is evaluated only for eligible moves.
+      const int s32_r = s31_eligible ? (s32_dynamic ? s32_reduction(depth,i+1) : 1) : 0;
       auto line = child(prepared, m, [&](PreparedNode &next) {
+        // Check detection uses the actual made move, not a geometric guess.
+        // depth>=3 ensures both reduced and normal children are inner nodes.
+        if (s31_eligible) {
+          if (!core.in_check(position)) {
+            s31_reduced = true;
+            if constexpr (s31_diagnostics) {
+              ++s31_attempted; ++s32_attempted[s32_r];
+            }
+            return node(depth - 1 - s32_r, ply + 1, next, child_alpha, child_beta, false);
+          }
+          if constexpr (s31_diagnostics) ++s31_check_protected;
+        }
         return node(depth - 1, ply + 1, next, child_alpha, child_beta, direct_exact);
       }, depth == 1 ? (s11_quiescence_enabled() ? (s17a_lazy() ? PreparationPurpose::search_horizon : PreparationPurpose::eager) : PreparationPurpose::search_horizon) : PreparationPurpose::search_inner);
+      // A reduced child cannot improve the incumbent, produce a cutoff, or
+      // establish a mate/claim/terminal continuation without a full-depth retry.
+      // Keep the existing PVS and exact-PV refinement after that retry.
+      bool s31_accepted_reduction = false;
+      if (s31_reduced) {
+        if (better(line.score,best->score) ||
+            line.score.kind()!=SearchScore::Kind::finite ||
+            line.end!=PVEnd::horizon || line.action.kind!=DecisionKind::play) {
+          if constexpr (s31_diagnostics) {
+            ++s31_researched; ++s32_researched[s32_r];
+          }
+          line = child(prepared,m,[&](PreparedNode &next) {
+            return node(depth - 1, ply + 1, next, child_alpha, child_beta, direct_exact);
+          },PreparationPurpose::search_inner);
+        } else {
+          s31_accepted_reduction = true;
+          if constexpr (s31_diagnostics) ++s31_accepted;
+        }
+      }
       // A scout that crosses the incumbent is only a bound. Re-search at the
       // original window, even for an apparent cutoff. Existing exact-PV
       // refinement below remains responsible for publishing an exact line.
@@ -2361,9 +2575,9 @@ struct Traversal {
           improved = true;
         }
       }
-      if (ordering) {
-        const bool score_exact = !options.alpha_beta_enabled || refined ||
-          detail::classify_bound(line.score,child_alpha,child_beta)==detail::TTBound::exact;
+      if (ordering_records()) {
+        const bool score_exact = !s31_accepted_reduction && (!options.alpha_beta_enabled || refined ||
+          detail::classify_bound(line.score,child_alpha,child_beta)==detail::TTBound::exact);
         ordering->observe(ordering_node,m.text,score_exact?(improved?3:2):1,i+1);
       }
       const bool h2_should_cut = update() && i + 1 < moves_here.size();
@@ -2377,7 +2591,22 @@ struct Traversal {
       }
 #endif
       if (h2_should_cut) {
-        if (ordering) {
+        if(s41_trace) {
+          ++s41_counts.cutoffs;
+          if(!i){++s41_counts.first_cutoffs;if(s41_picked)++s41_counts.picked_first_cutoffs;}
+        }
+        // Only an actually improving played quiet move, after all retries and
+        // refinements, may earn a reward. Never train on TT/claim/QS returns.
+        if(s41_node && improved && !s31_accepted_reduction && s41_quiet(m)) {
+          s41->reward(white,m.text.from(),m.text.to(),depth);
+          if(s41_trace)++s41_counts.rewards;
+          if(i) {
+            s42b_penalize_prior(*s41,white,moves_here,i,depth,
+              s41_trace?&s41_counts.penalty_attempts:nullptr,
+              s41_trace?&s41_counts.penalty_changes:nullptr);
+          }
+        }
+        if (ordering_records()) {
           ordering->observe(ordering_node,m.text,4,i+1);
         }
         ++stats.alpha_beta_cutoffs;
@@ -2465,6 +2694,52 @@ IterativeSearchResult iterative_search(
     r.provenance.history = h.occurrences();
     if (!e.usable())
       throw EvaluationError("evaluator is quarantined");
+    // Separate heuristic score namespace in the experimental UCI policy range.
+    // Fixed-depth API and exact MultiPV paths are unchanged. Do not consume a
+    // caller's already reserved high-bit policy in the experiment.
+    const auto s31_policy_bit = std::uint64_t{1} << 63;
+    const auto s31_qid = q_pruning_policy(e.identity()).id;
+    // R1b production default: qualify only the accepted E3 identity for B.
+    // Unknown evaluator QS policy remains unchanged; identity is not a security boundary.
+    const auto &r1b_id=e.identity();
+    const char *r1b_flag=std::getenv("CELAB_R1B_NNUE_LMR");
+    const bool r1b_nnue = (!r1b_flag || (r1b_flag[0]=='1' && r1b_flag[1]=='\0')) &&
+        s31_qid==0 && r1b_id.module_id=="org.chesslab.experimental.e3.nnueprobe" &&
+        r1b_id.module_version=="1.0.0" && r1b_id.canonical_configuration=="{}" &&
+        r1b_id.abi_major==2 && r1b_id.abi_minor==0 &&
+        r1b_id.snapshot_major==1 && r1b_id.snapshot_minor==0 &&
+        s32_enabled() && table_use.value_policy <= 2147483647ULL;
+    // R2.5: qualify L-PST dynamic LMR separately from quiet history.
+    // Require the exact built incremental provider, not only shared QS ID 18.
+    const bool r25_lpst_id = s31_qid==18 &&
+        r1b_id.module_id=="org.chesslab.experimental.r8strength.h53-n05-q10-k20" &&
+        r1b_id.module_version=="1.0.0" && r1b_id.canonical_configuration=="{}" &&
+        r1b_id.abi_major==2 && r1b_id.abi_minor==0 &&
+        r1b_id.snapshot_major==1 && r1b_id.snapshot_minor==0;
+    const char *r25_flag=std::getenv("CELAB_R25_LPST_LMR");
+    const bool r25_lpst = r25_lpst_id && (!r25_flag || (r25_flag[0]=='1' && r25_flag[1]=='\0')) &&
+        detail::incremental_evaluator_kind(e)==6 && s32_enabled() &&
+        table_use.value_policy <= 2147483647ULL;
+    const bool s31_enable = s31_lmr_enabled() && s11_quiescence_enabled() && options.alpha_beta_enabled &&
+        options.multipv_count==1 && options.single_pv_play_only &&
+        native_chess_core(c) && (s31_qid==17 || (s31_qid==18 && r1b_id.module_id=="org.chesslab.experimental.e1.materialpst") || r1b_nnue || r25_lpst) &&
+        !(table_use.value_policy & s31_policy_bit);
+    // Dynamic mode is restricted to the public UCI policy-number range.
+    // Separate its numeric TT entries from both baseline and accepted S3.1.
+    const bool s32_dynamic = s31_enable && s32_enabled() && table_use.value_policy <= 2147483647ULL;
+    const char *s41_flag=std::getenv("CELAB_S41");
+    // R2.6: qualify only single-move history for the exact L-PST fast path.
+    const char *r26_flag=std::getenv("CELAB_R26_LPST_HISTORY");
+    const bool r26_lpst_history=r25_lpst && (!r26_flag || (r26_flag[0]=='1' && r26_flag[1]=='\0'));
+    const bool s41_enable=(!r25_lpst_id || r26_lpst_history) && s32_dynamic && (!s41_flag || (s41_flag[0]=='1' && s41_flag[1]=='\0'));
+    // Dynamic LMR eligibility already requires the caller's low 31-bit policy.
+    if(s41_enable)table_use.value_policy |= (std::uint64_t{1}<<60) | (std::uint64_t{1}<<57); // S4.2b.1 distinct history namespace
+
+    if (s31_enable) table_use.value_policy |= s31_policy_bit;
+    if (s32_dynamic) table_use.value_policy |= (std::uint64_t{1} << 62) | (std::uint64_t{1} << 61);
+    if(std::getenv("CELAB_S41_POLICY_TRACE"))
+      std::fprintf(stderr,"CELAB_S41_POLICY enabled=%d tt_policy=%llu\n",int(s41_enable),
+        static_cast<unsigned long long>(table_use.value_policy));
     std::optional<detail::TTSession> session;
     if (options.alpha_beta_enabled && table_use.table) {
       session.emplace(table_use, e.identity().fingerprint, h.complete(),
@@ -2474,6 +2749,10 @@ IterativeSearchResult iterative_search(
     r.provenance.tt_numeric_certified = session &&
         table_use.evaluator != EvaluatorCacheCompatibility::not_certified;
     r.provenance.tt_value_policy = table_use.value_policy;
+    if (std::getenv("CELAB_R1B_POLICY_TRACE"))
+      std::fprintf(stderr,"CELAB_R1B_POLICY qid=%u nnue=%d lmr=%d dynamic=%d tt_policy=%llu numeric=%d\n",
+          s31_qid,int(r1b_nnue),int(s31_enable),int(s32_dynamic),
+          static_cast<unsigned long long>(table_use.value_policy),int(r.provenance.tt_numeric_certified));
     // Compile-time selection changes only the representation. Normal callers need
     // no experimental activation scope; each iterative invocation owns its tree.
 #if defined(CHESS_LAB_ORDERING_NONE)
@@ -2485,11 +2764,29 @@ IterativeSearchResult iterative_search(
     auto p = c.clone(root);
     Traversal t{c, *p, e, {1, options.alpha_beta_enabled}, r.statistics,
                 h.occurrences()};
+    t.s31_enabled = s31_enable;
+    t.s32_dynamic = s32_dynamic;
+    if(s41_enable)t.s41=std::make_unique<S41History>();
+    t.s41_trace=std::getenv("CELAB_S41_TRACE")!=nullptr;
+    const bool activation_trace=std::getenv("CELAB_ACTIVATION_TRACE")!=nullptr;
+    if(activation_trace) {
+#ifdef CELAB_IE4_CERTIFIED_SHA
+      const int ie4_active=int(t.ie4.active());
+#else
+      const int ie4_active=0;
+#endif
+      std::fprintf(stderr,"CELAB_ACTIVATION qs=%d mode=%u ie4=%d\n",
+          int(s11_quiescence_enabled()),t.ie.mode,ie4_active);
+    }
+
     if(std::getenv("CELAB_E1_QPOLICY_TRACE"))
       std::fprintf(stderr,"CELAB_E1_QPOLICY id=%u see=%d cutoff=%d delta=%d margin=%d\n",
           t.q_policy.id,int(t.q_policy.see_enabled),t.q_policy.see_cutoff_cp,
           int(t.q_policy.delta_enabled),t.q_policy.delta_margin_cp);
     if (ordering.enabled()) t.ordering = &ordering;
+#if defined(CHESS_LAB_ORDERING_B2)
+    t.ordering_maintenance = detail::ordering_control && detail::ordering_control->config.time_maintenance;
+#endif
     // Validation/terminal detection and safe fallback enumeration precede
     // attaching the observer: a cancelled terminal never becomes a fallback.
     auto root_prepared = prepare_node(c, *p);
@@ -2518,6 +2815,12 @@ IterativeSearchResult iterative_search(
         t.poll();
         if (t.ordering) t.ordering->begin();
         t.options.nominal_depth = depth;
+        t.s41_counts={};
+        if constexpr (s31_diagnostics) {
+          t.s31_max_ply=0; t.s31_attempted=0; t.s31_researched=0;
+          t.s31_accepted=0; t.s31_check_protected=0;
+          t.s32_attempted.fill(0); t.s32_researched.fill(0);
+        }
         t.previous = options.previous_pv_ordering_enabled && r.completed
                          ? &*r.completed : nullptr;
         std::vector<SearchVariation> ranking;
@@ -2570,6 +2873,43 @@ IterativeSearchResult iterative_search(
         t.previous = nullptr;
         if (t.ordering) t.ordering->commit();
         r.completed = std::move(next);
+#ifdef CELAB_IE4_CERTIFIED_SHA
+        if(activation_trace && t.ie4.active())
+          std::fprintf(stderr,"CELAB_ACTIVATION_IE4 depth=%d ready=%d\n",depth,int(t.ie4.direct_ready()));
+#endif
+        if(t.s41_trace) {
+          std::fprintf(stderr,"CELAB_S41 depth=%d nodes=%llu eligible=%llu scans=%llu examined=%llu positive=%llu rotated=%llu rewards=%llu cutoffs=%llu first_cutoffs=%llu picked_first_cutoffs=%llu penalty_attempts=%llu penalty_changes=%llu\n",depth,
+            static_cast<unsigned long long>(t.s41_counts.nodes),
+            static_cast<unsigned long long>(t.s41_counts.eligible),
+            static_cast<unsigned long long>(t.s41_counts.scans),
+            static_cast<unsigned long long>(t.s41_counts.examined),
+            static_cast<unsigned long long>(t.s41_counts.positive),
+            static_cast<unsigned long long>(t.s41_counts.rotated),
+            static_cast<unsigned long long>(t.s41_counts.rewards),
+            static_cast<unsigned long long>(t.s41_counts.cutoffs),
+            static_cast<unsigned long long>(t.s41_counts.first_cutoffs),
+            static_cast<unsigned long long>(t.s41_counts.picked_first_cutoffs),
+            static_cast<unsigned long long>(t.s41_counts.penalty_attempts),
+            static_cast<unsigned long long>(t.s41_counts.penalty_changes));
+          std::fflush(stderr);
+        }
+        if constexpr (s31_diagnostics) {
+          std::fprintf(stderr,"CELAB_S30 depth=%d max_visited_ply=%llu\n",depth,
+              static_cast<unsigned long long>(t.s31_max_ply));
+          std::fprintf(stderr,"CELAB_S31 depth=%d reductions=%llu researches=%llu accepted=%llu checks_protected=%llu\n",depth,
+              static_cast<unsigned long long>(t.s31_attempted),
+              static_cast<unsigned long long>(t.s31_researched),
+              static_cast<unsigned long long>(t.s31_accepted),
+              static_cast<unsigned long long>(t.s31_check_protected));
+          std::fprintf(stderr,"CELAB_S32 depth=%d r1=%llu r2=%llu r3=%llu retry1=%llu retry2=%llu retry3=%llu\n",depth,
+              static_cast<unsigned long long>(t.s32_attempted[1]),
+              static_cast<unsigned long long>(t.s32_attempted[2]),
+              static_cast<unsigned long long>(t.s32_attempted[3]),
+              static_cast<unsigned long long>(t.s32_researched[1]),
+              static_cast<unsigned long long>(t.s32_researched[2]),
+              static_cast<unsigned long long>(t.s32_researched[3]));
+          std::fflush(stderr);
+        }
         if (s11_trace_enabled()) {
           std::fprintf(stderr,"CELAB_S11_DEPTH depth=%d mode=%d see=%d prune=%u total=%llu q=%llu see_calls=%llu see_ns=%llu sorted=%llu searched=%llu captures=%llu promotions=%llu ep=%llu evasions=%llu standpat_cut=%llu q_cut=%llu emergency=%llu negative=%llu zero=%llu positive=%llu s12_candidates=%llu s12_pruned=%llu s12_check_protected=%llu s15_zero_pruned=%llu s15_check_pruned=%llu s15_ep_pruned=%llu s15_see_recaptures=%llu s16_delta_tested=%llu s16_delta_pruned=%llu s16_delta_check_protected=%llu s16_positive_pruned=%llu s16_top_pruned=%llu s16_positive_check_protected=%llu\n",
             depth,int(s11_quiescence_enabled()),int(s11_see_order_enabled()),
