@@ -1398,3 +1398,10 @@ Update this file when milestones conclude, profiling becomes available, or PR/CI
 ## E3 accepted research / integration candidate (2026-11-29)
 
 Accepted research baseline: PR #59 `c9975d4b0c9e94ddc343914a66e953ec2cc1d071`. E3 qualification: 1,114 searches per platform, zero semantic differences; NNUE A scored 27 wins, 2 draws, 0 losses and 3 unresolved against C1 at 100 ms/move. A is selected; C/I/J rejected for NNUE. See [E3 report](e3-nnue-a.md) for evidence and limitations. Optional native packaging and local registration candidate prepared; integration performance, committed Full CI and publication remain pending review. The independent mate-distance controller patch and Windows persistence investigation are not included.
+
+### Standalone v2 final-score mate-distance repair (2026-12-09)
+
+- Base: PR69 `840636516dd7295c14b36fe46533e7bf3571ef56`. The trusted v2 controller now accepts positive integer mate distances through the engine's `SearchScore::mate_distance_limit` (1,000,000), independent of nominal depth. Legacy v1 depth validation is unchanged.
+- Regression covers the recorded depth-7 envelopes with white mate 11 plies and black mate 8 plies, plus malformed and out-of-range distances.
+- Reviewed local WSL evidence: `CELab-mate-distance-repair-evidence-20261210T000233Z-8a29a393.zip`, SHA-256 `39f4378a146ee566fcadd01f487bb80a348d2ad50060ddf6b3e36ba8f44e8483` (17 verified manifest entries). Baseline regression failed as expected; repaired regression, typecheck, lint, 110 controller tests and six tournament tests passed.
+- No engine/evaluator policy changes. S4.2 remains a separate experimental stack. Full CI and publication require their own recorded results; this entry does not claim those results.
